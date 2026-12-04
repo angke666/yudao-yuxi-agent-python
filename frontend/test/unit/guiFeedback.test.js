@@ -5,10 +5,8 @@ import { createTestServer } from '../helpers/createTestServer.js'
 import { isPasswordLongEnough, MIN_PASSWORD_LENGTH } from '../../src/modules/identity/model/passwordValidation.js'
 
 let server
-const originalDocument = globalThis.document
 const components = {}
 before(async () => {
-  globalThis.document = { activeElement: null, querySelector: () => null }
   globalThis.__guiFeedback = { isPasswordLongEnough, MIN_PASSWORD_LENGTH }
   server = await createTestServer({ server: { middlewareMode: true, hmr: false }, ssr: { noExternal: ['ant-design-vue'] }, plugins: [{
     name: 'gui-feedback-boundaries', enforce: 'pre',
@@ -23,12 +21,7 @@ before(async () => {
     components[path] = (await server.ssrLoadModule(path)).default
   }
 })
-after(async () => {
-  await server.close()
-  delete globalThis.__guiFeedback
-  if (originalDocument === undefined) delete globalThis.document
-  else globalThis.document = originalDocument
-})
+after(async () => { await server.close(); delete globalThis.__guiFeedback })
 
 const node = () => ({ children: [], parent: null })
 const renderer = createRenderer({
@@ -139,7 +132,8 @@ function setupUserForm(validate = async () => ({ uid: 'fixture_uid' })) {
     isSuperAdmin: true,
     validateUsernameAndGenerateUid: async (name) => { effects.push(['uid', name]); return validate(name) },
     createUser: async (data) => effects.push(['create', data]),
-    updateUser: async (id, data) => effects.push(['update', id, data])
+    updateUser: async (id, data) => effects.push(['update', id, data]),
+    getUsers: async () => []
   }
   globalThis.__guiFeedback.message = { error: (text) => effects.push(['error', text]), success() {} }
   const scope = effectScope()

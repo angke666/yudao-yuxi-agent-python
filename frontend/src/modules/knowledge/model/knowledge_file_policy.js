@@ -34,6 +34,19 @@ const INDEXABLE_STATUSES = new Set(['parsed', 'error_indexing', 'failed', 'done'
 const PARSEABLE_STATUSES = new Set(['uploaded', 'error_parsing'])
 const DOWNLOADABLE_STATUSES = new Set(['done', 'indexed', 'parsed', 'error_indexing', 'failed'])
 const CHUNK_PREVIEW_STATUSES = new Set(['done', 'indexed'])
+const STATUS_SORT_ORDER = {
+  done: 1,
+  indexed: 1,
+  processing: 2,
+  indexing: 2,
+  parsing: 2,
+  waiting: 3,
+  uploaded: 3,
+  parsed: 3,
+  failed: 4,
+  error_indexing: 4,
+  error_parsing: 4
+}
 
 export const FILE_STATUS_FILTER_OPTIONS = [
   { label: '待解析', value: 'uploaded' },
@@ -92,6 +105,8 @@ export const canDeleteFile = (record, locked = false) =>
 export const isProcessingFile = (record) =>
   Boolean(record && PROCESSING_STATUSES.has(record.status))
 
+export const getFileStatusSortWeight = (record) => STATUS_SORT_ORDER[record?.status] || 5
+
 export const canPreviewParsed = (record) => {
   if (!record || record.is_folder) return false
   if ('has_parsed_markdown' in record) return Boolean(record.has_parsed_markdown)
@@ -115,6 +130,10 @@ const TERMINAL_FILE_FAILURE_STATUSES = new Set(['error_parsing', 'error_indexing
 
 export const isTerminalFileFailure = (record) =>
   Boolean(record && !record.is_folder && TERMINAL_FILE_FAILURE_STATUSES.has(record.status))
+
+/** 比较两条记录的创建时间，空值视为最早。文件表顺序由服务端排序决定。 */
+export const compareFileCreatedAt = (left, right) =>
+  new Date(left?.created_at || 0) - new Date(right?.created_at || 0)
 
 export const getDefaultDetailView = (record) => {
   if (!canPreviewParsed(record) && canPreviewOriginal(record)) return 'source'

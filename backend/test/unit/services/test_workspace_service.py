@@ -7,10 +7,10 @@ from io import BytesIO
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
+import yuxi.modules.workspace.preview as file_preview
 import yuxi.modules.workspace.services.files as svc
 from yuxi.modules.workspace import filesystem
 from yuxi.modules.workspace import paths as workspace_paths
@@ -18,12 +18,6 @@ from yuxi.modules.workspace.filesystem import Workspace
 from yuxi.modules.workspace.services.files import _write_workspace_upload
 from yuxi.shared.errors import DomainError, InvalidInputError, InvalidOperationError, PermissionDeniedError, ResourceNotFoundError
 from yuxi.shared.files import FileInput
-
-
-@pytest.fixture
-def workspace_db():
-    """为文件上传提供尚无用量快照的数据库。"""
-    return SimpleNamespace(get=AsyncMock(return_value=None))
 
 
 def _user() -> SimpleNamespace:
@@ -103,18 +97,27 @@ def test_workspace_root_rejects_symlink_root(tmp_path: Path, monkeypatch) -> Non
     assert isinstance(exc_info.value, PermissionDeniedError)
 
 
+@pytest.mark.parametrize(
+    ("filename", "content"),
+    [
+        ("bad.txt", b"\xff\xfe\x00"),
+        ("sheet.xlsx", b"PK\x03\x04excel"),
+    ],
+)
 @pytest.mark.asyncio
 async def test_read_workspace_file_content_returns_unsupported_for_unreadable_files(
     tmp_path: Path,
     monkeypatch,
+    filename: str,
+    content: bytes,
 ) -> None:
     monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path / "threads"))
     user = _user()
     root = _workspace_root(user)
-    target = root / "bad.txt"
-    target.write_bytes(b"\xff\xfe\x00")
+    target = root / filename
+    target.write_bytes(content)
 
-    result = await svc.read_workspace_file_content(path="/bad.txt", current_user=user)
+    result = await svc.read_workspace_file_content(path=f"/{filename}", current_user=user)
 
     assert result.content is None
     assert result.preview_type == "unsupported"
@@ -122,7 +125,7 @@ async def test_read_workspace_file_content_returns_unsupported_for_unreadable_fi
 
 
 @pytest.mark.asyncio
-async def test_read_workspace_file_content_returns_office_source(
+async def test_read_workspace_file_content_returns_pdf_preview_for_office_file(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -132,15 +135,23 @@ async def test_read_workspace_file_content_returns_office_source(
     target = root / "demo.docx"
     target.write_bytes(b"office")
 
+    async def fake_convert(filename: str, content: bytes) -> bytes:
+        assert filename == "demo.docx"
+        assert content == b"office"
+        return b"%PDF-1.4\npreview"
+
+    monkeypatch.setenv("YUXI_RUNTIME_DIR", str(tmp_path / "runtime"))
+    monkeypatch.setattr(file_preview, "convert_office_to_pdf", fake_convert)
+
     result = await svc.read_workspace_file_content(path="/demo.docx", current_user=user)
 
-    assert result.preview_type == "office"
-    assert result.filename == "demo.docx"
-    assert result.content == b"office"
+    assert result.preview_type == "pdf"
+    assert result.media_type == "application/pdf"
+    assert result.content == b"%PDF-1.4\npreview"
 
 
 @pytest.mark.asyncio
-async def test_read_workspace_file_content_returns_xlsx_source(
+async def test_read_workspace_file_content_rejects_xlsx_preview(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -152,10 +163,59 @@ async def test_read_workspace_file_content_returns_xlsx_source(
 
     result = await svc.read_workspace_file_content(path="/sheet.xlsx", current_user=user)
 
-    assert result.content == b"PK\x03\x04excel"
-    assert result.preview_type == "office"
-    assert result.supported is True
-    assert result.filename == "sheet.xlsx"
+    assert result.content is None
+    assert result.preview_type == "unsupported"
+    assert result.supported is False
+
+
+@pytest.mark.parametrize(
+    ("filename", "content"),
+    [
+        ("demo.docx", b"office"),
+        ("slides.pptx", b"presentation"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_preview_workspace_file_caches_office_pdf_conversion(
+    tmp_path: Path,
+    monkeypatch,
+    filename: str,
+    content: bytes,
+) -> None:
+    save_dir = tmp_path / "saves"
+    runtime_dir = tmp_path / "runtime"
+    monkeypatch.setenv("YUXI_USER_DATA_DIR", str(save_dir / "threads"))
+    monkeypatch.setenv("YUXI_RUNTIME_DIR", str(runtime_dir))
+    user = _user()
+    root = _workspace_root(user)
+    target = root / filename
+    target.write_bytes(content)
+
+    convert_calls = 0
+
+    async def fake_convert(name: str, _raw: bytes) -> bytes:
+        nonlocal convert_calls
+        assert name == filename
+        convert_calls += 1
+        return b"%PDF-1.4\npreview"
+
+    monkeypatch.setattr(file_preview, "convert_office_to_pdf", fake_convert)
+
+    async def read_pdf() -> bytes:
+        response = await svc.read_workspace_file_content(path=f"/{filename}", current_user=user)
+        assert response.media_type == "application/pdf"
+        assert response.preview_type == "pdf"
+        return response.content
+
+    assert await read_pdf() == b"%PDF-1.4\npreview"
+    assert await read_pdf() == b"%PDF-1.4\npreview"
+    assert convert_calls == 1
+    assert list((runtime_dir / "cache" / "office-previews").rglob("*.pdf"))
+    assert not list(save_dir.rglob(".office_preview_cache"))
+
+    target.write_bytes(content + b"-v2")
+    assert await read_pdf() == b"%PDF-1.4\npreview"
+    assert convert_calls == 2
 
 
 @pytest.mark.asyncio
@@ -167,10 +227,10 @@ async def test_workspace_preview_rejects_large_source_before_content_preparation
     target.write_bytes(b"123456789")
     monkeypatch.setattr(svc, "MAX_FILE_PREVIEW_BYTES", 8)
 
-    def fail_preparation(*_args, **_kwargs):
+    async def fail_preparation(*_args, **_kwargs):
         raise AssertionError("over-budget source must not reach content preparation")
 
-    monkeypatch.setattr(svc, "prepare_file_preview", fail_preparation)
+    monkeypatch.setattr(svc, "preview_workspace_file", fail_preparation)
 
     result = await svc.read_workspace_file_content(path=f"/{filename}", current_user=user)
 
@@ -271,7 +331,7 @@ async def test_write_workspace_file_content_blocks_path_traversal(tmp_path: Path
 
 
 @pytest.mark.asyncio
-async def test_upload_workspace_files_writes_files(tmp_path: Path, monkeypatch, workspace_db) -> None:
+async def test_upload_workspace_files_writes_files(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path / "threads"))
     user = _user()
     root = _workspace_root(user)
@@ -282,7 +342,7 @@ async def test_upload_workspace_files_writes_files(tmp_path: Path, monkeypatch, 
 
     previous_umask = os.umask(0o077)
     try:
-        result = await svc.upload_workspace_files(parent_path="/", files=uploads, current_user=user, db=workspace_db)
+        result = await svc.upload_workspace_files(parent_path="/", files=uploads, current_user=user)
     finally:
         os.umask(previous_umask)
 
@@ -318,7 +378,6 @@ async def test_create_workspace_directory_uses_owner_only_mode(tmp_path: Path, m
 async def test_upload_workspace_files_rejects_oversized_file_and_cleans_partial_files(
     tmp_path: Path,
     monkeypatch,
-    workspace_db,
 ) -> None:
     monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path / "threads"))
     monkeypatch.setattr(svc, "MAX_WORKSPACE_UPLOAD_SIZE_BYTES", 5)
@@ -330,7 +389,7 @@ async def test_upload_workspace_files_rejects_oversized_file_and_cleans_partial_
     ]
 
     with pytest.raises(DomainError) as exc_info:
-        await svc.upload_workspace_files(parent_path="/", files=uploads, current_user=user, db=workspace_db)
+        await svc.upload_workspace_files(parent_path="/", files=uploads, current_user=user)
 
     assert isinstance(exc_info.value, InvalidOperationError)
     assert "100 MB" in exc_info.value.message
@@ -339,20 +398,20 @@ async def test_upload_workspace_files_rejects_oversized_file_and_cleans_partial_
 
 
 @pytest.mark.asyncio
-async def test_upload_workspace_files_rejects_more_than_limit(tmp_path: Path, monkeypatch, workspace_db) -> None:
+async def test_upload_workspace_files_rejects_more_than_limit(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path / "threads"))
     user = _user()
     uploads = [FileInput(filename=f"demo-{index}.txt", source=BytesIO(b"hello")) for index in range(svc.MAX_WORKSPACE_UPLOAD_FILES + 1)]
 
     with pytest.raises(DomainError) as exc_info:
-        await svc.upload_workspace_files(parent_path="/", files=uploads, current_user=user, db=workspace_db)
+        await svc.upload_workspace_files(parent_path="/", files=uploads, current_user=user)
 
     assert isinstance(exc_info.value, InvalidOperationError)
     assert f"一次最多上传 {svc.MAX_WORKSPACE_UPLOAD_FILES} 个文件" in exc_info.value.message
 
 
 @pytest.mark.asyncio
-async def test_upload_workspace_files_preserves_relative_paths(tmp_path: Path, monkeypatch, workspace_db) -> None:
+async def test_upload_workspace_files_preserves_relative_paths(tmp_path: Path, monkeypatch) -> None:
     """文件夹上传按相对路径创建目录并保留文件内容。"""
     monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path / "threads"))
     user = _user()
@@ -368,7 +427,6 @@ async def test_upload_workspace_files_preserves_relative_paths(tmp_path: Path, m
         files=uploads,
         relative_paths=["root/a.txt", "root/sub/b.txt", "root/sub/c.txt"],
         current_user=user,
-        db=workspace_db,
     )
 
     assert [entry["path"] for entry in result["entries"]] == ["/root/a.txt", "/root/sub/b.txt", "/root/sub/c.txt"]
@@ -378,7 +436,7 @@ async def test_upload_workspace_files_preserves_relative_paths(tmp_path: Path, m
 
 
 @pytest.mark.asyncio
-async def test_folder_upload_preserves_leading_space_in_root_name(tmp_path: Path, monkeypatch, workspace_db) -> None:
+async def test_folder_upload_preserves_leading_space_in_root_name(tmp_path: Path, monkeypatch) -> None:
     """目录名前导空白属于名称，不能静默上传到另一个目录。"""
     monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path / "threads"))
     user = _user()
@@ -389,7 +447,6 @@ async def test_folder_upload_preserves_leading_space_in_root_name(tmp_path: Path
         files=[FileInput(filename="a.txt", source=BytesIO(b"a"))],
         relative_paths=[" root/sub/a.txt"],
         current_user=user,
-        db=workspace_db,
     )
 
     assert result["entries"][0]["path"] == "/ root/sub/a.txt"
@@ -399,9 +456,7 @@ async def test_folder_upload_preserves_leading_space_in_root_name(tmp_path: Path
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("relative_path", ["root/a.txt ", "root /a.txt", "root/sub\t/a.txt"])
-async def test_folder_upload_rejects_trailing_whitespace_before_writing(
-    tmp_path: Path, monkeypatch, workspace_db, relative_path: str
-) -> None:
+async def test_folder_upload_rejects_trailing_whitespace_before_writing(tmp_path: Path, monkeypatch, relative_path: str) -> None:
     """通用 scope 不能可靠寻址尾随空白名称，上传应显式拒绝而非改名。"""
     monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path / "threads"))
     user = _user()
@@ -413,7 +468,6 @@ async def test_folder_upload_rejects_trailing_whitespace_before_writing(
             files=[FileInput(filename="a.txt", source=BytesIO(b"a"))],
             relative_paths=[relative_path],
             current_user=user,
-            db=workspace_db,
         )
 
     assert not (root / "root").exists()
@@ -436,7 +490,7 @@ async def test_folder_upload_rejects_trailing_whitespace_before_writing(
         "root/\x00nul.txt",
     ],
 )
-async def test_upload_workspace_files_rejects_invalid_relative_paths(tmp_path: Path, monkeypatch, workspace_db, relative_path: str) -> None:
+async def test_upload_workspace_files_rejects_invalid_relative_paths(tmp_path: Path, monkeypatch, relative_path: str) -> None:
     """越界、绝对路径和非法路径组件在写入前被拒绝。"""
     monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path / "threads"))
     user = _user()
@@ -448,7 +502,6 @@ async def test_upload_workspace_files_rejects_invalid_relative_paths(tmp_path: P
             files=[FileInput(filename="x.txt", source=BytesIO(b"x"))],
             relative_paths=[relative_path],
             current_user=user,
-            db=workspace_db,
         )
 
     assert isinstance(exc_info.value, InvalidInputError)
@@ -465,9 +518,7 @@ async def test_upload_workspace_files_rejects_invalid_relative_paths(tmp_path: P
         "/".join(["b" * 64] * 63) + "/f.txt",
     ],
 )
-async def test_upload_workspace_files_rejects_overlong_or_too_deep_paths(
-    tmp_path: Path, monkeypatch, workspace_db, relative_path: str
-) -> None:
+async def test_upload_workspace_files_rejects_overlong_or_too_deep_paths(tmp_path: Path, monkeypatch, relative_path: str) -> None:
     """深度和路径长度在写入前受限，避免创建无法回收的目录树。"""
     monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path / "threads"))
     user = _user()
@@ -479,7 +530,6 @@ async def test_upload_workspace_files_rejects_overlong_or_too_deep_paths(
             files=[FileInput(filename="f.txt", source=BytesIO(b"x"))],
             relative_paths=[relative_path],
             current_user=user,
-            db=workspace_db,
         )
 
     assert not (root / "a").exists()
@@ -487,7 +537,7 @@ async def test_upload_workspace_files_rejects_overlong_or_too_deep_paths(
 
 
 @pytest.mark.asyncio
-async def test_upload_workspace_files_enforces_full_path_depth_boundary(tmp_path: Path, monkeypatch, workspace_db) -> None:
+async def test_upload_workspace_files_enforces_full_path_depth_boundary(tmp_path: Path, monkeypatch) -> None:
     """parent_path 的累积深度也计入上限，边界内可写且可删除。"""
     monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path / "threads"))
     user = _user()
@@ -500,7 +550,6 @@ async def test_upload_workspace_files_enforces_full_path_depth_boundary(tmp_path
         files=[FileInput(filename="ok.txt", source=BytesIO(b"ok"))],
         relative_paths=["ok.txt"],
         current_user=user,
-        db=workspace_db,
     )
     assert accepted["entries"][0]["path"] == f"/{parent}/ok.txt"
     assert (root / parent / "ok.txt").read_bytes() == b"ok"
@@ -511,7 +560,6 @@ async def test_upload_workspace_files_enforces_full_path_depth_boundary(tmp_path
             files=[FileInput(filename="bad.txt", source=BytesIO(b"bad"))],
             relative_paths=["sub/bad.txt"],
             current_user=user,
-            db=workspace_db,
         )
     assert "层级过深" in relative_error.value.message
     assert not (root / parent / "sub/bad.txt").exists()
@@ -524,7 +572,6 @@ async def test_upload_workspace_files_enforces_full_path_depth_boundary(tmp_path
             files=[FileInput(filename="x.txt", source=BytesIO(b"x"))],
             relative_paths=["x.txt"],
             current_user=user,
-            db=workspace_db,
         )
     assert "目标目录层级过深" in parent_error.value.message
     assert not (root / deeper / "x.txt").exists()
@@ -534,7 +581,7 @@ async def test_upload_workspace_files_enforces_full_path_depth_boundary(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_upload_workspace_files_accepts_component_and_path_boundaries(tmp_path: Path, monkeypatch, workspace_db) -> None:
+async def test_upload_workspace_files_accepts_component_and_path_boundaries(tmp_path: Path, monkeypatch) -> None:
     """255 字节组件和多 KB 路径仍可写入，避免上限意外收紧。"""
     monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path / "threads"))
     user = _user()
@@ -547,14 +594,12 @@ async def test_upload_workspace_files_accepts_component_and_path_boundaries(tmp_
         files=[FileInput(filename="f.txt", source=BytesIO(b"x"))],
         relative_paths=[f"{long_name}/f.txt"],
         current_user=user,
-        db=workspace_db,
     )
     await svc.upload_workspace_files(
         parent_path="/",
         files=[FileInput(filename="f.txt", source=BytesIO(b"x"))],
         relative_paths=[long_path],
         current_user=user,
-        db=workspace_db,
     )
 
     assert (root / long_name / "f.txt").read_bytes() == b"x"
@@ -582,7 +627,7 @@ def test_normalize_upload_relative_path_locks_exact_byte_limit() -> None:
 
 
 @pytest.mark.asyncio
-async def test_upload_workspace_files_rejects_overlong_flat_filename(tmp_path: Path, monkeypatch, workspace_db) -> None:
+async def test_upload_workspace_files_rejects_overlong_flat_filename(tmp_path: Path, monkeypatch) -> None:
     """普通上传的超长文件名在预检阶段映射为业务错误而不是 500。"""
     monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path / "threads"))
     user = _user()
@@ -593,7 +638,6 @@ async def test_upload_workspace_files_rejects_overlong_flat_filename(tmp_path: P
             parent_path="/",
             files=[FileInput(filename="a" * 300 + ".txt", source=BytesIO(b"x"))],
             current_user=user,
-            db=workspace_db,
         )
 
     assert "文件路径过长" in exc_info.value.message
@@ -601,7 +645,7 @@ async def test_upload_workspace_files_rejects_overlong_flat_filename(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_upload_workspace_files_rejects_duplicate_targets(tmp_path: Path, monkeypatch, workspace_db) -> None:
+async def test_upload_workspace_files_rejects_duplicate_targets(tmp_path: Path, monkeypatch) -> None:
     """不同上传文件不能落到同一个目标路径。"""
     monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path / "threads"))
     user = _user()
@@ -616,7 +660,6 @@ async def test_upload_workspace_files_rejects_duplicate_targets(tmp_path: Path, 
             ],
             relative_paths=["root/a.txt", "root/a.txt"],
             current_user=user,
-            db=workspace_db,
         )
 
     assert "上传目标重复" in exc_info.value.message
@@ -624,7 +667,7 @@ async def test_upload_workspace_files_rejects_duplicate_targets(tmp_path: Path, 
 
 
 @pytest.mark.asyncio
-async def test_upload_workspace_files_rejects_relative_path_count_mismatch(tmp_path: Path, monkeypatch, workspace_db) -> None:
+async def test_upload_workspace_files_rejects_relative_path_count_mismatch(tmp_path: Path, monkeypatch) -> None:
     """相对路径必须与文件列表逐项对应。"""
     monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path / "threads"))
 
@@ -634,16 +677,13 @@ async def test_upload_workspace_files_rejects_relative_path_count_mismatch(tmp_p
             files=[FileInput(filename="a.txt", source=BytesIO(b"a")), FileInput(filename="b.txt", source=BytesIO(b"b"))],
             relative_paths=["root/a.txt"],
             current_user=_user(),
-            db=workspace_db,
         )
 
     assert "相对路径数量" in exc_info.value.message
 
 
 @pytest.mark.asyncio
-async def test_upload_workspace_files_merges_existing_directory_and_rejects_existing_file(
-    tmp_path: Path, monkeypatch, workspace_db
-) -> None:
+async def test_upload_workspace_files_merges_existing_directory_and_rejects_existing_file(tmp_path: Path, monkeypatch) -> None:
     """已有目录可复用，但任一目标已存在时写入前整批拒绝。"""
     monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path / "threads"))
     user = _user()
@@ -656,7 +696,6 @@ async def test_upload_workspace_files_merges_existing_directory_and_rejects_exis
         files=[FileInput(filename="a.txt", source=BytesIO(b"merged"))],
         relative_paths=["root/sub/a.txt"],
         current_user=user,
-        db=workspace_db,
     )
     assert merged["entries"][0]["path"] == "/root/sub/a.txt"
     assert (root / "root/sub/a.txt").read_bytes() == b"merged"
@@ -670,7 +709,6 @@ async def test_upload_workspace_files_merges_existing_directory_and_rejects_exis
             ],
             relative_paths=["root/new.txt", "root/a.txt"],
             current_user=user,
-            db=workspace_db,
         )
 
     assert "已存在" in exc_info.value.message
@@ -679,7 +717,7 @@ async def test_upload_workspace_files_merges_existing_directory_and_rejects_exis
 
 
 @pytest.mark.asyncio
-async def test_upload_workspace_files_rejects_file_directory_conflict(tmp_path: Path, monkeypatch, workspace_db) -> None:
+async def test_upload_workspace_files_rejects_file_directory_conflict(tmp_path: Path, monkeypatch) -> None:
     """需要目录的位置已有普通文件时返回业务错误而不是 500。"""
     monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path / "threads"))
     user = _user()
@@ -693,7 +731,6 @@ async def test_upload_workspace_files_rejects_file_directory_conflict(tmp_path: 
             files=[FileInput(filename="child.txt", source=BytesIO(b"child"))],
             relative_paths=["root/sub/child.txt"],
             current_user=user,
-            db=workspace_db,
         )
 
     assert "目标路径不可用" in exc_info.value.message
@@ -703,7 +740,7 @@ async def test_upload_workspace_files_rejects_file_directory_conflict(tmp_path: 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("paths", [["root/node", "root/node/child.txt"], ["root/node/child.txt", "root/node"]])
-async def test_folder_upload_rejects_ancestor_targets_before_writing(tmp_path: Path, monkeypatch, workspace_db, paths) -> None:
+async def test_folder_upload_rejects_ancestor_targets_before_writing(tmp_path: Path, monkeypatch, paths) -> None:
     """同批文件不能同时成为另一个文件的父目录，顺序不影响拒绝结果。"""
     monkeypatch.setenv("YUXI_USER_DATA_DIR", str(tmp_path / "threads"))
     user = _user()
@@ -715,7 +752,6 @@ async def test_folder_upload_rejects_ancestor_targets_before_writing(tmp_path: P
             files=[FileInput(filename="file.txt", source=BytesIO(b"x")) for _path in paths],
             relative_paths=paths,
             current_user=user,
-            db=workspace_db,
         )
 
     assert not (root / "root").exists()

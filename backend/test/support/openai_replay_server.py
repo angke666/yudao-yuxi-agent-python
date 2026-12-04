@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlparse
 EXPECTED_OUTPUT = "DETERMINISTIC_AGENT_E2E_OK"
 EXPECTED_AUTHORIZATION = "Bearer ci-replay-key"
 EXPECTED_MODEL = "deterministic-chat"
-EXPECTED_PRELOADED_SKILL_MARKER = "# 对话组件"
+EXPECTED_PRELOADED_SKILL_MARKER = "# 图片生成技能"
 EXPECTED_PRELOADED_TOOL = "present_artifacts"
 EXPECTED_TOOL_CALL_ID = "call-preloaded-tool"
 EXPECTED_TOOL_RESULT_MARKER = "已将交付物展示给用户"
@@ -155,10 +155,8 @@ def validate_request(authorization: str | None, request: dict) -> str | None:
         ):
             return "feedback_not_saved"
         return None
-    if "DETERMINISTIC_CREATE_MCP" in serialized_messages:
-        expected = re.search(r"DETERMINISTIC_CREATE_MCP:([A-Za-z0-9_-]+)", serialized_messages)
-        if not expected or expected[1] not in tool_names:
-            return "creation_mcp_tool_missing"
+    if "DETERMINISTIC_CREATE_MCP" in serialized_messages and "effect_probe" not in tool_names:
+        return "creation_mcp_tool_missing"
     if "DETERMINISTIC_CANCEL_FOLLOWUP" in serialized_messages:
         return None
     question_flow = "DETERMINISTIC_ASK_USER" in serialized_messages

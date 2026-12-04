@@ -10,7 +10,6 @@
 **/.env.*
 !**/.env.template
 .yuxi/
-**/.yuxi-identity/
 .playwright*/
 docs/vibe/
 tmp/

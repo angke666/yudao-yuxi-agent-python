@@ -8,13 +8,10 @@ from yuxi.modules.identity.models import User
 
 from yuxi.api.routers.extensions.mcp import mcp
 from yuxi.api.dependencies.auth import get_superadmin_user, get_db, get_required_user
-from yuxi.api.errors import domain_error_handler
-from yuxi.shared.errors import DomainError
 
 
 def _build_app(*, allow_admin: bool = True) -> FastAPI:
     app = FastAPI()
-    app.add_exception_handler(DomainError, domain_error_handler)
     app.include_router(mcp, prefix="/api")
 
     async def fake_db():
@@ -46,48 +43,11 @@ def _build_app(*, allow_admin: bool = True) -> FastAPI:
     return app
 
 
-@pytest.mark.parametrize("mode", ["bearer", "headers"])
-@pytest.mark.parametrize("method", ["post", "put"])
-def test_http_policy_returns_safe_business_error(monkeypatch, mode, method):
-    """管理路由保留真实传输策略的错误码和安全提示，而非转换成 500。"""
-    from types import SimpleNamespace
-
-    from yuxi.modules.extensions.mcp.oauth_config import configure_mcp_auth
-
-    for key in ("MCP_ALLOW_INSECURE_HTTP", "MCP_HTTP_ALLOWED_ORIGINS", "MCP_OAUTH_LAB_HTTP_ORIGINS"):
-        monkeypatch.delenv(key, raising=False)
-
-    async def validate_configuration(db, **kwargs):
-        server = SimpleNamespace(url=kwargs["url"], headers=kwargs["headers"], api_key_header=None)
-        configure_mcp_auth(server, kwargs["auth_mode"], None)
-        pytest.fail("HTTP with credentials must not be accepted without an exception")
-
-    monkeypatch.setattr("yuxi.api.routers.extensions.mcp.create_mcp_server", validate_configuration)
-    monkeypatch.setattr("yuxi.api.routers.extensions.mcp.update_mcp_server", validate_configuration)
-    payload = {
-        "name": "HTTP fixture", "transport": "streamable_http", "url": "http://mcp.internal:8080/mcp",
-        "auth_mode": mode, "headers": {"Authorization": "Bearer private-fixture"} if mode == "headers" else {},
-    }
-    path = "/api/system/mcp-servers"
-    if method == "post":
-        payload["slug"] = "http-fixture"
-    else:
-        path += "/http-fixture"
-    response = TestClient(_build_app()).request(method, path, json=payload)
-    assert response.status_code == 400, response.text
-    detail = response.json()["detail"]
-    assert detail["code"] == "mcp_https_required"
-    assert "MCP_ALLOW_INSECURE_HTTP" in detail["message"]
-    assert "private-fixture" not in response.text
-    assert "mcp.internal" not in response.text
-
-
 def test_update_mcp_server_status(monkeypatch):
     captured = {}
 
     class DummyServer:
         def __init__(self, enabled):
-            self.code_owned = False
             self.slug = "demo-mcp"
             self.transport = "streamable_http"
             self.enabled = enabled
@@ -138,7 +98,6 @@ def test_update_mcp_server_status_rejects_legacy_stdio(monkeypatch):
 def test_get_mcp_servers_normal_user_is_stripped(monkeypatch):
     class DummyServer:
         def __init__(self, slug="test-mcp"):
-            self.code_owned = slug == "knowledge"
             self.slug = slug
             self.name = slug
             self.description = "test mcp description"
@@ -164,8 +123,7 @@ def test_get_mcp_servers_normal_user_is_stripped(monkeypatch):
                 "enabled": bool(self.enabled),
             }
 
-    async def fake_get_all_mcp_servers(db, *, direct_only):
-        assert not direct_only
+    async def fake_get_all_mcp_servers(db):
         return [DummyServer(), DummyServer("knowledge")]
 
     monkeypatch.setattr("yuxi.api.routers.extensions.mcp.get_all_mcp_servers", fake_get_all_mcp_servers)
@@ -174,12 +132,6 @@ def test_get_mcp_servers_normal_user_is_stripped(monkeypatch):
         return {server.slug: "not_required" for server in servers}
 
     monkeypatch.setattr("yuxi.api.routers.extensions.mcp.personal_connection_states", fake_states)
-
-    async def fake_available(db, slugs, *, user_id):
-        """目录只投影执行层解析的可用性。"""
-        return {"test-mcp": object()}
-
-    monkeypatch.setattr("yuxi.api.routers.extensions.mcp.available_mcp_servers", fake_available)
 
     # 1. 管理员请求，应该返回全部字段
     client_admin = TestClient(_build_app(allow_admin=True))
@@ -205,12 +157,10 @@ def test_get_mcp_servers_normal_user_is_stripped(monkeypatch):
     assert data_user["name"] == "test-mcp"
     assert data_user["description"] == "test mcp description"
     assert data_user["enabled"] is True
-    assert data_user["available"] is True
     assert data_user["is_builtin"] is False
     assert data_user["auth_mode"] == "headers"
     builtin = by_slug["knowledge"]
     assert builtin["is_builtin"] is True
-    assert builtin["available"] is False
     assert "url" not in builtin and "headers" not in builtin
 
 
@@ -260,7 +210,7 @@ def test_mcp_server_rejects_unsupported_configuration(method, path, payload):
 
 def test_update_builtin_mcp_server_rejects_connection_changes(monkeypatch):
     async def fake_update_mcp_server(db, slug, **kwargs):
-        raise PermissionError("系统内置连接器的连接配置由代码管理，无法通过接口修改")
+        raise PermissionError("系统内置 MCP 的连接配置由代码管理，无法通过接口修改")
 
     monkeypatch.setattr("yuxi.api.routers.extensions.mcp.update_mcp_server", fake_update_mcp_server)
 

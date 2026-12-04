@@ -73,21 +73,12 @@ export const processRunSseResponse = async (response, onEvent) => {
   }
 }
 
-/** 协作等待的持久取消事件携带准确的当前执行段归属。 */
-export const isCooperationCancellationEvent = (event) =>
-  event.type === 'agent.session.turn.cancelled' &&
-  event.turn?.status === 'cancelled' &&
-  event.yuxi?.error_type === 'cooperation_waiting' &&
-  Boolean(event.yuxi.run_id) &&
-  event.yuxi.run_id === event.yuxi.current_run_id
-
 export function useAgentRunStream({
   getThreadState,
   isThreadActive = () => true,
   handlePublicEvent,
-  readThreadDetail = (threadId) => agentApi.getPublicThread(threadId),
-  refreshThreadHistory,
-  reconcileTurnHistory,
+  fetchThreadMessages,
+  fetchAgentState,
   resetThreadExecution,
   onScrollToBottom,
   streamSmoother,
@@ -120,6 +111,7 @@ export function useAgentRunStream({
     ts.isStreaming = false
     ts.turnStatus = status
     ts.activeRunSteerable = false
+    ts.replyLoadingVisible = false
     ts.pendingInputId = null
     ts.runReconnectAttempts = 0
     if (status === 'requires_action') {
@@ -130,9 +122,8 @@ export function useAgentRunStream({
       ts.pendingInterrupt = null
     }
     let refreshed = false
-    let latestTurn
     try {
-      latestTurn = await reconcileTurnHistory(threadId, turnId)
+      await fetchThreadMessages({ threadId, turnId, fresh: true })
       refreshed = true
     } catch (error) {
       console.warn('Failed to refresh terminal history; retaining streamed output:', error)
@@ -145,7 +136,8 @@ export function useAgentRunStream({
       return false
     if (status !== 'requires_action' && refreshed)
       resetThreadExecution(threadId, { preserveInputMonitors: true })
-    if (status === 'requires_action') onInterruptDetected?.({ threadId, turn: latestTurn || turn })
+    void fetchAgentState(threadId)
+    if (status === 'requires_action') onInterruptDetected?.({ threadId, runId, turn })
     else onTerminalDetected?.({ threadId, runId, touchedThreadIds: [...touchedThreadIds] })
     if (status === 'completed') onScrollToBottom?.(threadId)
     return refreshed
@@ -185,7 +177,7 @@ export function useAgentRunStream({
     const turnId =
       options.turnId ||
       ts.currentTurnId ||
-      (await readThreadDetail(threadId, ts)).yuxi.current_turn?.id
+      (await agentApi.getPublicThread(threadId)).yuxi.current_turn?.id
     if (
       !turnId ||
       !isThreadActive(threadId) ||
@@ -227,7 +219,7 @@ export function useAgentRunStream({
         if (data.session_id !== threadId) return
         if (data.type === 'yuxi.session.resync') {
           // 暂停消费，让 ReadableStream 缓冲新事件，快照应用后再继续合并。
-          await reconcileTurnHistory(threadId, turnId)
+          await fetchThreadMessages({ threadId, turnId, fresh: true })
           sawTurnEnd = await reconcileTurn(threadId, turnId, ts.activeRunId)
           if (eventId) ts.threadCursor = String(eventId)
           return
@@ -261,8 +253,7 @@ export function useAgentRunStream({
           // 同一 SSE 会跨协作恢复的多个 Run，事件进展也必须使旧快照失效。
           ts.runStateVersion = (ts.runStateVersion || 0) + 1
           const eventVersion = ts.runStateVersion
-          // 已确认归属的持久取消不可再接续，当前快照不可用也能消费。
-          if (data.yuxi?.run_id !== ts.activeRunId && !isCooperationCancellationEvent(data)) {
+          if (data.yuxi?.run_id !== ts.activeRunId) {
             const turn = await agentApi.getThreadTurn(threadId, turnId)
             if (controller.signal.aborted || ts.runStateVersion !== eventVersion) return
             ts.activeRunId = turn.yuxi.current_run_id
@@ -322,12 +313,12 @@ export function useAgentRunStream({
   }
 
   /** 恢复持久运行事实；终态等历史收尾，运行态只启动订阅。 */
-  const resumeActiveRunForThread = async (threadId, { refreshHistory = false, session = null, onRestored } = {}) => {
+  const resumeActiveRunForThread = async (threadId, { refreshHistory = false } = {}) => {
     if (!threadId || !isThreadActive(threadId)) return false
     const ts = getThreadState(threadId)
     if (!ts) return false
     const version = ts.runStateVersion
-    const thread = session || await readThreadDetail(threadId, ts)
+    const thread = await agentApi.getPublicThread(threadId)
     if (
       !isThreadActive(threadId) ||
       getThreadState(threadId) !== ts ||
@@ -345,10 +336,9 @@ export function useAgentRunStream({
       ts.isStreaming = false
       ts.pendingInterrupt = null
       ts.activeRunSteerable = false
-      if (refreshHistory) await refreshThreadHistory(threadId)
+      if (refreshHistory) await fetchThreadMessages({ threadId, fresh: true })
       if (!isThreadActive(threadId) || getThreadState(threadId) !== ts || ts.runStateVersion !== version)
         return false
-      onRestored?.(null)
       return true
     }
     const turn = await agentApi.getThreadTurn(threadId, turnId)
@@ -376,15 +366,11 @@ export function useAgentRunStream({
         void startRunStream(threadId, turn.yuxi.current_run_id, ts.threadCursor, { turnId })
       }
       const restoredVersion = ts.runStateVersion
-      if (refreshHistory) await refreshThreadHistory(threadId)
-      if (!isThreadActive(threadId) || getThreadState(threadId) !== ts || ts.runStateVersion !== restoredVersion)
-        return false
-      onRestored?.(turn)
-      return true
+      if (refreshHistory) await fetchThreadMessages({ threadId, fresh: true })
+      return isThreadActive(threadId) && getThreadState(threadId) === ts &&
+        ts.runStateVersion === restoredVersion
     }
-    const restored = await settleTurn(threadId, turnId, turn.status, turn.yuxi.current_run_id, new Set([threadId]), turn)
-    if (restored) onRestored?.(turn)
-    return restored
+    return settleTurn(threadId, turnId, turn.status, turn.yuxi.current_run_id, new Set([threadId]), turn)
   }
 
   const requestTurnCancellation = async (threadId) => {

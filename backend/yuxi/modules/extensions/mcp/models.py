@@ -4,7 +4,6 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
-    Boolean,
     CheckConstraint,
     Column,
     DateTime,
@@ -13,7 +12,6 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    false,
 )
 
 from yuxi.infrastructure.postgres.base import BusinessBase as Base
@@ -43,7 +41,7 @@ class MCPServer(Base):
     oauth_secret = Column(Text, nullable=True)
     oauth_registration = Column(Text, nullable=True)
 
-    code_owned = Column(Boolean, nullable=False, default=False, server_default=false(), comment="由代码发布的内置连接")
+    # UI 增强字段
 
     # 状态字段
     enabled = Column(Integer, nullable=False, default=1, comment="是否启用：1=是，0=否")
@@ -102,6 +100,8 @@ class MCPServer(Base):
             config["timeout"] = self.timeout
         if self.sse_read_timeout is not None:
             config["sse_read_timeout"] = self.sse_read_timeout
+        if self.disabled_tools:
+            config["disabled_tools"] = self.disabled_tools
         return config
 
 

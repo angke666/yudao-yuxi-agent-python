@@ -1,24 +1,10 @@
 <template>
   <div class="agent-panel" :class="{ resizing: isResizing, maximized }">
-    <div
-      v-if="!maximized"
-      class="resize-divider"
-      role="separator"
-      tabindex="0"
-      aria-label="调整侧边栏宽度"
-      aria-orientation="vertical"
-      :aria-valuenow="panelWidthPercentage"
-      :aria-controls="tabPanelId"
-      @pointerdown="startResize"
-      @keydown.left.prevent="emit('resize-by', 24)"
-      @keydown.right.prevent="emit('resize-by', -24)"
-      @keydown.home.prevent="emit('resize-by', -Infinity)"
-      @keydown.end.prevent="emit('resize-by', Infinity)"
-    ></div>
+    <div v-if="!maximized" class="resize-handle" @pointerdown="startResize"></div>
     <div class="panel-header side-panel__header">
       <div ref="sectionTabsRef" class="section-tabs" role="tablist" aria-label="侧边栏内容">
         <div
-          v-for="(section, index) in normalizedSections"
+          v-for="section in normalizedSections"
           :key="section.key"
           class="section-tab"
           :class="{ active: section.key === activeSectionKey }"
@@ -27,21 +13,20 @@
             type="button"
             class="section-tab-main"
             role="tab"
-            :id="`${tabPanelId}-tab-${index}`"
-            :aria-controls="tabPanelId"
             :aria-selected="section.key === activeSectionKey"
-            :tabindex="section.key === activeSectionKey ? 0 : -1"
             :aria-label="
               section.attentionLabel ? `${section.title}，${section.attentionLabel}` : section.title
             "
             :title="
               section.attentionLabel ? `${section.title}，${section.attentionLabel}` : section.title
             "
-            @click="activateSection(section)"
-            @keydown="handleTabKey($event, section)"
+            @click="emit('activate-section', section.key)"
           >
-            <FileTypeIcon v-if="section.type === 'file'" :name="section.path" :size="15" />
-            <component v-else-if="sectionIcons[section.type]" :is="sectionIcons[section.type]" :size="15" />
+            <Folders v-if="section.type === 'file-tree'" :size="15" />
+            <FileTypeIcon v-else-if="section.type === 'file'" :name="section.path" :size="15" />
+            <Bug v-else-if="section.type === 'message-debug'" :size="15" />
+            <Workflow v-else-if="section.type === 'cooperation'" :size="15" />
+            <BookOpen v-else-if="section.type === 'turn-sources'" :size="15" />
             <FallbackAvatar
               v-else
               :src="section.avatar"
@@ -57,27 +42,16 @@
             }}</span>
           </button>
           <button
-            v-if="canCloseTab(section)"
+            v-if="section.type !== 'file-tree' && section.type !== 'main-session'"
             type="button"
             class="section-tab-close"
-            :tabindex="section.key === activeSectionKey ? 0 : -1"
             :aria-label="`关闭 ${section.title}`"
-            @click.stop="closeTab(section)"
+            @click.stop="emit('close-section', section.key)"
           >
             <X :size="13" />
           </button>
         </div>
       </div>
-      <button
-        v-if="!hasStartSection"
-        type="button"
-        class="header-action-btn add-section-btn"
-        title="新建开始页"
-        aria-label="新建开始页"
-        @click="openStart"
-      >
-        <Plus :size="16" />
-      </button>
       <div class="window-actions">
         <slot name="window-actions"></slot>
         <button
@@ -101,64 +75,59 @@
       </div>
     </div>
 
-    <div class="tab-content" :id="tabPanelId" role="tabpanel" :aria-labelledby="activeTabId">
+    <div class="tab-content">
       <slot name="session-content"></slot>
-      <div v-if="activeSection?.type === 'start'" class="panel-start">
-        <div class="panel-start-actions">
-          <Compass class="panel-start-icon" :size="36" aria-hidden="true" />
-          <button
-            v-for="section in startSections"
-            :key="section.key"
-            type="button"
-            class="panel-start-action"
-            @click="openStartSection(section)"
-          >
-            <component :is="sectionIcons[section.type]" :size="18" aria-hidden="true" />
-            <span>{{ section.title }}</span>
-          </button>
-        </div>
-      </div>
-      <section v-show="activeSection?.type === 'file-tree'" class="tree-pane" aria-label="工作区文件">
+      <div v-show="activeSectionKey === 'file-tree'" class="tree-pane">
         <div class="tree-toolbar">
-          <span class="tree-title">项目文件夹</span>
+          <div class="tree-scope-tabs" role="tablist" aria-label="文件树目录">
+            <template v-for="(scope, index) in treeScopes" :key="scope.key">
+              <span v-if="index > 0" class="tree-scope-separator" aria-hidden="true"></span>
+              <button
+                type="button"
+                class="tree-scope-tab"
+                :class="{ active: activeTreeScope === scope.key }"
+                role="tab"
+                :aria-selected="activeTreeScope === scope.key"
+                @click="setTreeScope(scope.key)"
+              >
+                {{ scope.label }}
+              </button>
+            </template>
+          </div>
           <div class="tree-toolbar-actions">
             <button
-              type="button"
               class="header-action-btn"
-              title="搜索项目文件夹"
-              aria-label="搜索项目文件夹"
-              :disabled="!threadId"
-              @click="openFileSearch('thread')"
+              :title="activeTreeScope === 'workspace' ? '搜索个人空间' : '搜索对话目录'"
+              :aria-label="activeTreeScope === 'workspace' ? '搜索个人空间' : '搜索对话目录'"
+              :disabled="activeTreeScope === 'thread' && !threadId"
+              @click="fileSearchOpen = true"
             >
               <Search :size="15" />
             </button>
             <button
-              type="button"
               class="header-action-btn"
-              title="刷新项目文件夹"
-              aria-label="刷新项目文件夹"
-              :disabled="!threadId"
-              @click="refreshTree('thread')"
+              :title="activeTreeScope === 'workspace' ? '刷新个人空间' : '刷新文件'"
+              :aria-label="activeTreeScope === 'workspace' ? '刷新个人空间' : '刷新文件'"
+              @click="emitRefresh"
             >
               <RefreshCw :size="15" />
             </button>
           </div>
         </div>
-        <div class="tree-scope-pane">
-          <div v-if="!threadId" class="empty">创建对话后可查看项目文件夹</div>
-          <div v-else-if="loadingFiles || (!filesystemLoaded && !filesystemError)" class="empty" role="status">正在加载文件系统...</div>
+        <div v-show="activeTreeScope === 'thread'" class="tree-scope-pane">
+          <div v-if="!threadId" class="empty">创建对话后可查看对话目录</div>
+          <div v-else-if="loadingFiles" class="empty">正在加载文件系统...</div>
           <div v-else-if="filesystemError" class="empty error-state">
             <div>{{ filesystemError }}</div>
             <a-button type="link" size="small" @click="refreshFileSystem">重试</a-button>
           </div>
-          <div v-else-if="!fileTreeData.length" class="empty">项目文件夹为空</div>
+          <div v-else-if="!fileTreeData.length" class="empty">当前对话目录为空</div>
           <div v-else class="file-tree-container">
             <FileTreeComponent
               v-model:selectedKeys="selectedKeys"
               v-model:expandedKeys="expandedKeys"
               :tree-data="fileTreeData"
               :load-data="loadData"
-              compact
               @select="onFileSelect"
             >
               <template #title="{ node }">
@@ -176,7 +145,7 @@
                     title="下载文件"
                     aria-label="下载文件"
                   >
-                    <Download :size="13" />
+                    <Download :size="14" />
                   </button>
                   <button
                     class="tree-action-btn tree-delete-btn"
@@ -185,43 +154,18 @@
                     :title="node.isLeaf ? '删除文件' : '删除文件夹'"
                     :aria-label="node.isLeaf ? '删除文件' : '删除文件夹'"
                   >
-                    <Trash2 :size="13" />
+                    <Trash2 :size="14" />
                   </button>
                 </div>
               </template>
             </FileTreeComponent>
           </div>
         </div>
-      </section>
-      <section v-show="activeSection?.type === 'workspace-tree'" class="tree-pane" aria-label="个人空间文件">
-        <div class="tree-toolbar">
-          <span class="tree-title">个人空间</span>
-          <div class="tree-toolbar-actions">
-            <button
-              type="button"
-              class="header-action-btn"
-              title="搜索个人空间"
-              aria-label="搜索个人空间"
-              @click="openFileSearch('workspace')"
-            >
-              <Search :size="15" />
-            </button>
-            <button
-              type="button"
-              class="header-action-btn"
-              title="刷新个人空间"
-              aria-label="刷新个人空间"
-              @click="refreshTree('workspace')"
-            >
-              <RefreshCw :size="15" />
-            </button>
-          </div>
-        </div>
-        <div class="tree-scope-pane">
-          <div v-if="workspaceLoading && !workspaceTreeData.length" class="empty">正在加载个人空间...</div>
+        <div v-show="activeTreeScope === 'workspace'" class="tree-scope-pane">
+          <div v-if="workspaceLoading" class="empty">正在加载个人空间...</div>
           <div v-else-if="workspaceError" class="empty error-state">
             <div>{{ workspaceError }}</div>
-            <a-button type="link" size="small" @click="refreshWorkspaceTree()">
+            <a-button type="link" size="small" @click="refreshWorkspaceTree({ force: true })">
               重试
             </a-button>
           </div>
@@ -232,7 +176,6 @@
               v-model:expandedKeys="workspaceExpandedKeys"
               :tree-data="workspaceTreeData"
               :load-data="loadWorkspaceData"
-              compact
               @select="onWorkspaceFileSelect"
             >
               <template #title="{ node }">
@@ -250,28 +193,28 @@
                     title="下载文件"
                     aria-label="下载文件"
                   >
-                    <Download :size="13" />
+                    <Download :size="14" />
                   </button>
                 </div>
               </template>
             </FileTreeComponent>
           </div>
         </div>
-      </section>
+      </div>
       <div v-show="activeSection?.type === 'file'" class="preview-pane">
         <AgentFilePreview
           v-if="currentFile"
           containerClass="side-preview-shell"
           contentClass="side-file-content"
           :file="currentFile"
-          :active="visible && componentActive && activeSection?.type === 'file'"
           :filePath="currentFilePath"
           :fullHeight="true"
           :showFileIcon="false"
           :borderless="true"
           :showClose="false"
           :showDownload="true"
-          @download="downloadFile(activePreviewTab)"
+          :showFullscreen="true"
+          @download="downloadFile"
         />
         <div v-else class="preview-empty">正在加载文件内容...</div>
       </div>
@@ -289,13 +232,14 @@
       </div>
       <div
         v-if="turnSourcesSection"
+        v-show="activeSectionKey === turnSourcesSection.key"
         class="turn-sources-section"
       >
         <TurnSourcesPanel
-          :thread-id="turnSourcesSection.threadId || threadId"
+          :thread-id="threadId"
           :turn-id="turnSourcesSection.turnId || ''"
           :sources="turnSourcesSection.sources"
-          :active="visible"
+          :active="visible && activeSectionKey === turnSourcesSection.key"
         />
       </div>
     </div>
@@ -306,7 +250,7 @@
       default-mode="file"
       :file-search="searchActiveTreeFiles"
       :file-placeholder="fileSearchPlaceholder"
-      :file-scope-hint="fileSearchScope === 'workspace' ? '仅搜索个人空间，不包含知识库文件。' : '仅搜索当前对话或关联项目的工作目录。'"
+      :file-scope-hint="activeTreeScope === 'workspace' ? '仅搜索个人空间，不包含知识库文件。' : '仅搜索当前对话或关联项目的工作目录。'"
       @select-file="handleSearchSelect"
     />
   </div>
@@ -314,12 +258,7 @@
 
 <script setup>
 import {
-  filePreviewCacheKey, releaseFilePreviewCacheEntry, releaseFilePreviewCache, pruneFilePreviewCache,
-  reloadPreviewAfterOrderedCacheEntryInvalidation, replacePreviewCacheEntryIfCurrent, settlePreviewCacheLoad
-} from '@/modules/workspace'
-import {
   computed,
-  getCurrentInstance,
   nextTick,
   onActivated,
   onDeactivated,
@@ -332,14 +271,11 @@ import {
 import {
   BookOpen,
   Bug,
-  Compass,
   Download,
-  Folder,
   Folders,
   Maximize2,
   Minimize2,
   PanelRight,
-  Plus,
   RefreshCw,
   Search,
   Trash2,
@@ -348,14 +284,19 @@ import {
 } from '@lucide/vue'
 import { Modal, message } from 'ant-design-vue'
 import FileTreeComponent from '@/modules/session/ui/workspace/FileTreeComponent.vue'
-import { createAsyncPanel } from '@/shared/lib/asyncPanel'
+import AgentFilePreview from '@/modules/session/ui/workspace/AgentFilePreview.vue'
 import GlobalSearchModal from '@/modules/session/ui/GlobalSearchModal.vue'
 import FileTypeIcon from '@/shared/ui/FileTypeIcon.vue'
 import FallbackAvatar from '@/shared/ui/FallbackAvatar.vue'
+import MessageDebugPanel from '@/modules/session/ui/MessageDebugPanel.vue'
+import TurnSourcesPanel from '@/modules/session/ui/workspace/TurnSourcesPanel.vue'
 import {
   createFilesystemRefreshGate,
   expandedKeysAfterFilesystemRefresh,
+  reloadPreviewAfterOrderedCacheEntryInvalidation,
+  replacePreviewCacheEntryIfCurrent,
   refreshExpandedTree,
+  settlePreviewCacheLoad,
   shouldRefreshActivePreview,
   startAgentPanelFilesystemPolling
 } from '@/modules/session/model/agentPanelFilesystemPolling'
@@ -370,22 +311,17 @@ import {
   downloadWorkspaceFile,
   getWorkspaceFileContent,
   getWorkspaceTree,
-  openWorkspaceFile,
   searchWorkspaceFiles
 } from '@/apis/workspace_api'
 import { normalizePreviewResponse } from '@/shared/lib/file_preview'
 import { parseDownloadFilename } from '@/shared/lib/file_utils'
 import { threadApi } from '@/apis/agent_api'
 
-defineOptions({
-  components: {
-    AgentFilePreview: createAsyncPanel(() => import('./AgentFilePreview.vue')),
-    MessageDebugPanel: createAsyncPanel(() => import('../MessageDebugPanel.vue')),
-    TurnSourcesPanel: createAsyncPanel(() => import('./TurnSourcesPanel.vue'))
-  }
-})
-
 const props = defineProps({
+  agentState: {
+    type: Object,
+    default: () => ({})
+  },
   threadId: {
     type: String,
     default: null
@@ -402,45 +338,55 @@ const props = defineProps({
     type: Boolean,
     default: false
   },
-  panelWidthPercentage: {
+  panelRatio: {
     type: Number,
-    default: 50
+    default: 0.35
   },
-  activePreview: {
-    type: Object,
-    default: null
+  previewTabs: {
+    type: Array,
+    default: () => []
   },
   previewCache: {
     type: Object,
     default: () => new Map()
   },
+  activePreviewPath: {
+    type: String,
+    default: ''
+  },
+  viewMode: {
+    type: String,
+    default: 'tree',
+    validator: (value) => ['tree', 'preview'].includes(value)
+  },
   maximized: { type: Boolean, default: false },
-  sections: { type: Array, default: () => [] },
-  startSections: { type: Array, default: () => [] },
-  activeSectionKey: { type: String, default: '' },
+  sections: {
+    type: Array,
+    default: () => [{ key: 'file-tree', type: 'file-tree', title: '文件' }]
+  },
+  activeSectionKey: { type: String, default: 'file-tree' },
   filesystemVisible: { type: Boolean, default: false },
   filesystemPollingActive: { type: Boolean, default: false },
-  filesystemRefreshVersions: { type: Map, default: () => new Map() }
+  filesystemRefreshVersion: { type: Number, default: 0 }
 })
 
 const emit = defineEmits([
   'close',
   'refresh',
   'resize',
-  'resize-by',
   'resizing',
   'open-preview',
+  'activate-preview',
+  'close-preview-tab',
   'close-preview-path',
+  'view-mode-change',
   'toggle-maximize',
   'activate-section',
-  'open-start',
-  'open-start-section',
   'close-section'
 ])
 const currentFile = ref(null)
 const currentFilePath = ref('')
 const loadingFiles = ref(false)
-const filesystemLoaded = ref(false)
 const filesystemError = ref('')
 
 const dynamicTreeData = ref([])
@@ -448,95 +394,36 @@ const selectedKeys = ref([])
 const expandedKeys = ref([])
 const deletingPaths = ref(new Set())
 
+// 个人空间（个人 workspace）树：与对话目录相互独立、切换保活。
+const treeScopes = [
+  { key: 'workspace', label: '个人空间' },
+  { key: 'thread', label: '对话目录' }
+]
+const activeTreeScope = ref('workspace')
 const workspaceTreeData = ref([])
 const workspaceSelectedKeys = ref([])
 const workspaceExpandedKeys = ref([])
 const workspaceLoading = ref(false)
 const workspaceError = ref('')
+const workspaceLoaded = ref(false)
 const isResizing = ref(false)
 const fileSearchOpen = ref(false)
-const fileSearchScope = ref('thread')
-const sectionIcons = {
-  start: Compass,
-  'file-tree': Folder,
-  'workspace-tree': Folders,
-  'message-debug': Bug,
-  cooperation: Workflow,
-  'turn-sources': BookOpen
-}
 const sectionTabsRef = ref(null)
-const tabPanelId = `agent-panel-${getCurrentInstance().uid}`
 const normalizedSections = computed(() =>
   (props.sections || []).filter((section) => section?.key && section?.type)
 )
-const activeTabId = computed(() => {
-  const index = normalizedSections.value.findIndex((section) => section.key === props.activeSectionKey)
-  return index < 0 ? undefined : `${tabPanelId}-tab-${index}`
-})
 
 const hasMessageDebugSection = computed(() =>
   normalizedSections.value.some(
     (section) => section.type === 'message-debug' || section.key === 'message-debug'
   )
 )
+const turnSourcesSection = computed(
+  () => normalizedSections.value.find((section) => section.type === 'turn-sources') || null
+)
 const activeSection = computed(
   () => normalizedSections.value.find((section) => section.key === props.activeSectionKey) || null
 )
-const hasStartSection = computed(() => normalizedSections.value.some((section) => section.type === 'start'))
-const workspaceTreeVisible = computed(() => props.visible && activeSection.value?.type === 'workspace-tree')
-const turnSourcesSection = computed(() => activeSection.value?.type === 'turn-sources' ? activeSection.value : null)
-
-/** 用户切回已有的个人文件标签时也算一次访问；恢复面板由被动读取处理。 */
-const activateSection = (section) => {
-  const changed = section.key !== props.activeSectionKey
-  emit('activate-section', section.key)
-  if (changed && section.previewKey === filePreviewCacheKey(section.path, 'workspace')) {
-    void loadActivePreview({ workspaceOpen: { path: section.path, name: section.title } })
-  }
-}
-
-/** 方向键访问侧栏标签，删除键关闭后把焦点交给剩余标签。 */
-const handleTabKey = (event, section) => {
-  const sections = normalizedSections.value
-  const index = sections.indexOf(section)
-  const nextIndex = {
-    ArrowLeft: (index + sections.length - 1) % sections.length,
-    ArrowRight: (index + 1) % sections.length,
-    Home: 0,
-    End: sections.length - 1
-  }[event.key]
-  if (event.key === 'Delete' && canCloseTab(section)) {
-    event.preventDefault()
-    void closeTab(section)
-  } else if (nextIndex !== undefined) {
-    event.preventDefault()
-    activateSection(sections[nextIndex])
-    sectionTabsRef.value?.querySelectorAll('[role="tab"]')[nextIndex]?.focus()
-  }
-}
-
-const canCloseTab = (section) => section.type !== 'main-session' && (
-  section.type !== 'start' ||
-  normalizedSections.value.some((item) => item.type !== 'start' && item.type !== 'main-session')
-)
-
-/** 入口和关闭操作更新标签后，将焦点交给当前标签。 */
-const focusActiveTab = async () => {
-  await nextTick()
-  sectionTabsRef.value?.querySelector('[role="tab"][aria-selected="true"]')?.focus()
-}
-const closeTab = (section) => {
-  emit('close-section', section.key)
-  void focusActiveTab()
-}
-const openStart = () => {
-  emit('open-start')
-  void focusActiveTab()
-}
-const openStartSection = (section) => {
-  emit('open-start-section', section)
-  void focusActiveTab()
-}
 
 const ensureActiveSectionVisible = async () => {
   await nextTick()
@@ -551,39 +438,38 @@ const PREFETCH_DIRECTORY_NAMES = ['outputs', 'uploads']
 const HIDE_WHEN_EMPTY_NAMES = ['outputs', 'uploads']
 
 const fileSearchPlaceholder = computed(() =>
-  fileSearchScope.value === 'workspace' ? '搜索个人空间的文件...' : '搜索项目文件夹的文件...'
+  activeTreeScope.value === 'workspace' ? '搜索个人空间的文件...' : '搜索当前对话的文件...'
 )
 
-const openFileSearch = (scope) => {
-  fileSearchScope.value = scope
-  fileSearchOpen.value = true
-}
-
 const searchActiveTreeFiles = (query) =>
-  fileSearchScope.value === 'workspace'
+  activeTreeScope.value === 'workspace'
     ? searchWorkspaceFiles(query)
     : searchViewerFiles(props.threadId, query)
 
-/** 文件树与搜索的显式打开共享同一次预览请求。 */
-const openPersonalFile = (entry) => {
-  const file = { ...entry, type: 'file', workdir: false, workspace: true }
-  emit('open-preview', file)
-  void loadActivePreview({ workspaceOpen: file })
-}
-
 const handleSearchSelect = (entry) => {
   if (!entry?.path) return
-  if (fileSearchScope.value === 'workspace') {
+  if (activeTreeScope.value === 'workspace') {
     workspaceSelectedKeys.value = [entry.path]
-    openPersonalFile(entry)
+    emit('open-preview', { ...entry, type: 'file', workdir: false, workspace: true }, false)
     return
   }
   if (!props.threadId) return
   selectedKeys.value = [entry.path]
-  emit('open-preview', { ...entry, type: 'file', workdir: true })
+  emit('open-preview', { ...entry, type: 'file', workdir: true }, false)
 }
 
-const activePreviewTab = computed(() => props.activePreview)
+const normalizedPreviewTabs = computed(() =>
+  (props.previewTabs || [])
+    .filter((file) => file?.path)
+    .map((file) => ({
+      ...file,
+      path: String(file.path),
+      name: file.name || getFileName(file)
+    }))
+)
+const activePreviewTab = computed(
+  () => normalizedPreviewTabs.value.find((file) => file.path === props.activePreviewPath) || null
+)
 const fileTreeData = computed(() => dynamicTreeData.value)
 
 const buildDisplayName = (fullPath) => {
@@ -760,17 +646,14 @@ const refreshFileSystem = async ({ silent = false, ensure = false } = {}) => {
         return
       }
       dynamicTreeData.value = nodes
-      filesystemLoaded.value = true
       expandedKeys.value = expandedKeysAfterFilesystemRefresh(expandedKeys.value, { silent })
-      const tab = activePreviewTab.value
-      selectedKeys.value = tab?.threadId === requestedThreadId && tab.workdir ? [tab.path] : []
+      selectedKeys.value = props.activePreviewPath ? [props.activePreviewPath] : []
       if (silent) await refreshActivePreviewIfChanged(nodes, requestedThreadId)
     } else if (
       requestedGeneration === filesystemRefreshGeneration &&
       filesystemRefreshGate.canCommit(requestedThreadId, props.threadId)
     ) {
       dynamicTreeData.value = []
-      filesystemLoaded.value = true
     }
   } catch (error) {
     if (
@@ -780,7 +663,6 @@ const refreshFileSystem = async ({ silent = false, ensure = false } = {}) => {
       return
     }
     dynamicTreeData.value = []
-    filesystemLoaded.value = false
     filesystemError.value = error?.message || '加载文件系统失败'
     console.error('Failed to load root files', error)
   } finally {
@@ -799,15 +681,11 @@ const refreshFileSystem = async ({ silent = false, ensure = false } = {}) => {
 }
 
 const loadData = async (treeNode) => {
-  const requestedThreadId = props.threadId
-  const requestedGeneration = filesystemRefreshGeneration
-  if (treeNode.isLeaf || treeNode.children?.length || !requestedThreadId) return
+  if (treeNode.isLeaf || treeNode.children?.length || !props.threadId) return
 
   try {
-    const children = await loadDirectoryChildren(treeNode.key, requestedThreadId)
-    if (requestedGeneration === filesystemRefreshGeneration) {
-      dynamicTreeData.value = updateTreeChildren(dynamicTreeData.value, treeNode.key, children)
-    }
+    const children = await loadDirectoryChildren(treeNode.key)
+    dynamicTreeData.value = updateTreeChildren(dynamicTreeData.value, treeNode.key, children)
   } catch (error) {
     console.error('Failed to load children for', treeNode.key, error)
   }
@@ -820,20 +698,26 @@ const loadWorkspaceChildren = async (directoryPath) => {
 
 let workspaceRefreshInFlight = false
 let workspaceRefreshPending = false
+let workspacePreviewRefreshPending = false
 let workspaceTreeGeneration = 0
 
-const refreshWorkspaceTree = async () => {
+const refreshWorkspaceTree = async ({ force = false, refreshPreview = false } = {}) => {
+  if (workspaceLoaded.value && !force && !refreshPreview) return
   if (workspaceRefreshInFlight) {
-    workspaceRefreshPending = true
+    if (force || refreshPreview) workspaceRefreshPending = true
+    if (refreshPreview) workspacePreviewRefreshPending = true
     return
   }
   workspaceRefreshInFlight = true
   workspaceLoading.value = true
   workspaceError.value = ''
+  workspacePreviewRefreshPending ||= refreshPreview
 
   try {
     do {
       workspaceRefreshPending = false
+      const shouldRefreshPreview = workspacePreviewRefreshPending
+      workspacePreviewRefreshPending = false
 
       workspaceTreeGeneration += 1
       try {
@@ -846,7 +730,15 @@ const refreshWorkspaceTree = async () => {
           )
         }
         workspaceTreeData.value = nodes
-        workspaceError.value = ''
+        workspaceLoaded.value = true
+
+        if (shouldRefreshPreview && props.activePreviewPath && activePreviewTab.value?.workspace) {
+          const cacheKey = workspacePreviewCacheKey(props.activePreviewPath)
+          const entry = props.previewCache.get(cacheKey)
+          if (entry?.file?.previewUrl) window.URL.revokeObjectURL(entry.file.previewUrl)
+          props.previewCache.delete(cacheKey)
+          await loadActivePreview()
+        }
       } catch (error) {
         workspaceError.value = error?.message || '加载个人空间失败'
         console.error('Failed to load workspace tree', error)
@@ -874,7 +766,19 @@ const loadWorkspaceData = async (treeNode) => {
 const onWorkspaceFileSelect = (nextSelectedKeys, { node }) => {
   workspaceSelectedKeys.value = nextSelectedKeys
   if (!node?.isLeaf) return
-  openPersonalFile(node.fileData)
+  emit('open-preview', node.fileData, false)
+}
+
+const setTreeScope = (scope) => {
+  if (activeTreeScope.value === scope) return
+  activeTreeScope.value = scope
+  syncFilesystemRefreshPolling()
+  if (scope === 'workspace') {
+    void refreshWorkspaceTree({ force: workspaceLoaded.value, refreshPreview: true })
+  } else if (scope === 'thread') {
+    // 切到对话目录时立即拉取，避免沿用运行前渲染出的空树。
+    void refreshFileSystem({ silent: true })
+  }
 }
 
 let stopFilesystemPolling = null
@@ -889,7 +793,11 @@ const stopFilesystemRefreshPolling = () => {
 
 const syncFilesystemRefreshPolling = () => {
   stopFilesystemRefreshPolling()
-  if (!componentActive.value || !props.filesystemPollingActive) {
+  if (
+    !componentActive.value ||
+    !props.filesystemPollingActive ||
+    (activeSection.value?.type === 'file-tree' && activeTreeScope.value !== 'thread')
+  ) {
     return
   }
   stopFilesystemPolling = startAgentPanelFilesystemPolling({
@@ -897,35 +805,57 @@ const syncFilesystemRefreshPolling = () => {
   })
 }
 
-const loadActivePreview = async ({ baseFileOverride = null, workspaceOpen = null } = {}) => {
-  const tab = workspaceOpen
-    ? { ...workspaceOpen, key: filePreviewCacheKey(workspaceOpen.path, 'workspace'), workspace: true, workdir: false, threadId: null }
-    : activePreviewTab.value
-  const rootThreadId = props.threadId
+const revokeCurrentPreviewUrl = () => {
+  const previewUrl = currentFile.value?.previewUrl
+  if (previewUrl) {
+    window.URL.revokeObjectURL(previewUrl)
+  }
+}
+
+const previewCacheKey = (filePath, threadId = props.threadId) => `${threadId}:${filePath}`
+const workspacePreviewCacheKey = (filePath) => `workspace:${filePath}`
+
+const prunePreviewCache = (activeKey) => {
+  const readyEntries = [...props.previewCache.entries()]
+    .filter(([, entry]) => entry.status === 'ready')
+    .sort(([, left], [, right]) => (left.lastAccessed || 0) - (right.lastAccessed || 0))
+
+  while (readyEntries.length > 12) {
+    const [key, entry] = readyEntries.shift()
+    if (key === activeKey) continue
+    if (entry.file?.previewUrl) window.URL.revokeObjectURL(entry.file.previewUrl)
+    props.previewCache.delete(key)
+  }
+}
+
+const loadActivePreview = async ({ baseFileOverride = null } = {}) => {
+  const requestedThreadId = props.threadId
+  const filePath = props.activePreviewPath
   const requestSeq = ++previewRequestSeq
   const requestIsCurrent = () =>
-    props.visible &&
-    componentActive.value &&
     requestSeq === previewRequestSeq &&
-    rootThreadId === props.threadId &&
-    tab?.key === activePreviewTab.value?.key
+    requestedThreadId === props.threadId &&
+    filePath === props.activePreviewPath
 
-  if (!tab || !props.visible || !componentActive.value) {
+  const isWorkspaceFile = Boolean(activePreviewTab.value?.workspace || baseFileOverride?.workspace)
+
+  // 用户目录文件不依赖当前对话；对话文件必须先有线程。
+  if (!filePath || (!requestedThreadId && !isWorkspaceFile)) {
+    revokeCurrentPreviewUrl()
     currentFile.value = null
     currentFilePath.value = ''
     return
   }
 
-  const { path: filePath, key: cacheKey, threadId: requestedThreadId, workspace: isWorkspaceFile } = tab
   const baseFile = {
-    ...tab,
+    ...(activePreviewTab.value || {}),
     ...(baseFileOverride || {}),
     path: filePath,
-    workspace: isWorkspaceFile,
     resourceBaseUrl:
       baseFileOverride?.artifact_url ||
-      tab.artifact_url ||
+      activePreviewTab.value?.artifact_url ||
       (requestedThreadId ? threadApi.getThreadArtifactUrl(requestedThreadId, filePath, false) : ''),
+    name: activePreviewTab.value?.name || getFileName({ path: filePath }),
     type: 'file'
   }
 
@@ -941,8 +871,9 @@ const loadActivePreview = async ({ baseFileOverride = null, workspaceOpen = null
     loading: true
   }
 
-  // 用户打开重新校验文件并记录访问；随后响应标签变化的 watcher 共享这次读取。
-  if (workspaceOpen) releaseFilePreviewCacheEntry(props.previewCache, cacheKey)
+  const cacheKey = isWorkspaceFile
+    ? workspacePreviewCacheKey(filePath)
+    : previewCacheKey(filePath, requestedThreadId)
   const cachedEntry = props.previewCache.get(cacheKey)
   if (cachedEntry?.status === 'ready') {
     cachedEntry.lastAccessed = Date.now()
@@ -988,12 +919,12 @@ const loadActivePreview = async ({ baseFileOverride = null, workspaceOpen = null
 
   const loadPromise = (async () => {
     // 路径统一为 runtime 身份：用户目录走 workspace，当前 Workdir 走 Viewer，其余走 artifact 预览。
-    const response = isWorkspaceFile
-      ? await (workspaceOpen ? openWorkspaceFile : getWorkspaceFileContent)(filePath)
+    const res = isWorkspaceFile
+      ? await getWorkspaceFileContent(filePath)
       : baseFile.workdir
         ? await getViewerFileContent(requestedThreadId, filePath)
         : await threadApi.previewThreadArtifact(requestedThreadId, filePath)
-    return normalizePreviewResponse(response, baseFile)
+    return normalizePreviewResponse(res, baseFile)
   })()
   const loadingEntry = { status: 'loading', promise: loadPromise }
   props.previewCache.set(cacheKey, loadingEntry)
@@ -1009,7 +940,7 @@ const loadActivePreview = async ({ baseFileOverride = null, workspaceOpen = null
       revokeObjectURL: window.URL.revokeObjectURL.bind(window.URL)
     })
     if (!published) return
-    pruneFilePreviewCache(props.previewCache, cacheKey)
+    prunePreviewCache(cacheKey)
     if (requestIsCurrent()) {
       currentFile.value = { ...nextFile, loading: false }
     }
@@ -1057,7 +988,7 @@ const findTreeNode = (nodes, filePath) => {
 
 const refreshActivePreviewIfChanged = async (nodes, requestedThreadId) => {
   const tab = activePreviewTab.value
-  if (tab?.workdir !== true || tab.threadId !== requestedThreadId) return
+  if (!tab || tab.workdir !== true || requestedThreadId !== props.threadId) return
   let latestFile = findTreeNode(nodes, tab.path)?.fileData || null
   if (!latestFile) {
     const parentPath = tab.path.split('/').slice(0, -1).join('/') || '/'
@@ -1072,16 +1003,18 @@ const refreshActivePreviewIfChanged = async (nodes, requestedThreadId) => {
   if (!shouldRefreshActivePreview(tab, latestFile)) return
   if (
     requestedThreadId !== props.threadId ||
+    tab.path !== props.activePreviewPath ||
     tab !== activePreviewTab.value
   ) {
     return
   }
   const nextTab = { ...tab, ...(latestFile || {}) }
+  const cacheKey = previewCacheKey(tab.path, requestedThreadId)
   await reloadPreviewAfterOrderedCacheEntryInvalidation({
     previewCache: props.previewCache,
-    cacheKey: tab.key,
+    cacheKey,
     revokeObjectURL: window.URL.revokeObjectURL.bind(window.URL),
-    notifyPreviewChanged: () => emit('open-preview', nextTab, tab.threadId),
+    notifyPreviewChanged: () => emit('open-preview', nextTab, props.viewMode === 'tree'),
     reloadPreview: () => loadActivePreview({ baseFileOverride: nextTab })
   })
 }
@@ -1089,7 +1022,7 @@ const refreshActivePreviewIfChanged = async (nodes, requestedThreadId) => {
 const onFileSelect = (nextSelectedKeys, { node }) => {
   selectedKeys.value = nextSelectedKeys
   if (!node?.isLeaf || !props.threadId) return
-  emit('open-preview', node.fileData)
+  emit('open-preview', node.fileData, false)
 }
 
 const pruneTreeStateAfterDelete = (targetPath) => {
@@ -1099,8 +1032,6 @@ const pruneTreeStateAfterDelete = (targetPath) => {
 }
 
 const confirmDeleteNode = (node) => {
-  const threadId = props.threadId
-  const generation = filesystemRefreshGeneration
   const fileName = node?.title || getFileName(node?.fileData)
   const isDirectory = !node?.isLeaf
   Modal.confirm({
@@ -1110,27 +1041,22 @@ const confirmDeleteNode = (node) => {
     okType: 'danger',
     cancelText: '取消',
     onOk: async () => {
-      if (generation !== filesystemRefreshGeneration) return
       const nextDeletingPaths = new Set(deletingPaths.value)
       nextDeletingPaths.add(node.key)
       deletingPaths.value = nextDeletingPaths
 
       try {
-        await deleteViewerFile(threadId, node.key)
-        if (generation !== filesystemRefreshGeneration) return
+        await deleteViewerFile(props.threadId, node.key)
         dynamicTreeData.value = removeTreeNode(dynamicTreeData.value, node.key)
         pruneTreeStateAfterDelete(node.key)
         message.success(isDirectory ? '文件夹删除成功' : '文件删除成功')
       } catch (error) {
-        if (generation !== filesystemRefreshGeneration) return
         console.error(isDirectory ? '删除文件夹失败:' : '删除文件失败:', error)
         message.error(error?.message || (isDirectory ? '删除文件夹失败' : '删除文件失败'))
       } finally {
-        if (generation === filesystemRefreshGeneration) {
-          const latestDeletingPaths = new Set(deletingPaths.value)
-          latestDeletingPaths.delete(node.key)
-          deletingPaths.value = latestDeletingPaths
-        }
+        const latestDeletingPaths = new Set(deletingPaths.value)
+        latestDeletingPaths.delete(node.key)
+        deletingPaths.value = latestDeletingPaths
       }
     }
   })
@@ -1138,15 +1064,14 @@ const confirmDeleteNode = (node) => {
 
 const downloadFile = async (fileItem) => {
   if (!fileItem?.path) return
-  const threadId = fileItem.threadId || props.threadId
-  if (!fileItem.workspace && !threadId) return
+  if (!fileItem.workspace && !props.threadId) return
 
   try {
     const response = fileItem.workspace
       ? await downloadWorkspaceFile(fileItem.path)
       : fileItem.workdir
-        ? await downloadViewerFile(threadId, fileItem.path)
-        : await threadApi.downloadThreadArtifact(threadId, fileItem.path)
+        ? await downloadViewerFile(props.threadId, fileItem.path)
+        : await threadApi.downloadThreadArtifact(props.threadId, fileItem.path)
     const blob = await response.blob()
     const contentDisposition =
       response.headers.get('Content-Disposition') || response.headers.get('content-disposition')
@@ -1161,25 +1086,35 @@ const downloadFile = async (fileItem) => {
     window.URL.revokeObjectURL(url)
   } catch (error) {
     console.error('下载文件失败:', error)
-    message.error('文件下载失败，请重试')
   }
 }
 
-const refreshActivePreview = async () => {
-  const preview = activePreviewTab.value
-  if (!preview) return refreshTree('thread')
-  releaseFilePreviewCache(props.previewCache, preview.workspace ? 'workspace' : preview.threadId)
-  await loadActivePreview()
+const releaseWorkspacePreviewCache = () => {
+  for (const [key, entry] of props.previewCache) {
+    if (!key.startsWith('workspace:')) continue
+    if (entry.file?.previewUrl) window.URL.revokeObjectURL(entry.file.previewUrl)
+    props.previewCache.delete(key)
+  }
 }
 
-const refreshTree = async (scope) => {
-  if (scope === 'workspace') {
-    releaseFilePreviewCache(props.previewCache, 'workspace')
-    await refreshWorkspaceTree()
+const releaseThreadPreviewCache = () => {
+  for (const [key, entry] of props.previewCache) {
+    if (!key.startsWith(`${props.threadId}:`)) continue
+    if (entry.file?.previewUrl) window.URL.revokeObjectURL(entry.file.previewUrl)
+    props.previewCache.delete(key)
+  }
+}
+
+const emitRefresh = async () => {
+  const previewActive = activeSection.value?.type === 'file'
+  if (previewActive ? activePreviewTab.value?.workspace : activeTreeScope.value === 'workspace') {
+    releaseWorkspacePreviewCache()
+    await refreshWorkspaceTree({ force: true, refreshPreview: true })
     return
   }
-  releaseFilePreviewCache(props.previewCache, props.threadId)
-  await refreshFileSystem()
+  releaseThreadPreviewCache()
+  if (!previewActive) await refreshFileSystem()
+  if (props.activePreviewPath) await loadActivePreview()
   emit('refresh', props.threadId)
 }
 
@@ -1190,7 +1125,6 @@ const emitClose = () => {
 let resizePointerId = null
 let pendingClientX = 0
 let resizeFrameId = 0
-let previousBodyStyle = null
 
 const flushResize = () => {
   resizeFrameId = 0
@@ -1211,10 +1145,6 @@ const startResize = (e) => {
   resizePointerId = e.pointerId
   pendingClientX = e.clientX
   emit('resizing', true, e.clientX)
-  previousBodyStyle = {
-    cursor: document.body.style.cursor,
-    userSelect: document.body.style.userSelect
-  }
   document.body.style.cursor = 'col-resize'
   document.body.style.userSelect = 'none'
 
@@ -1245,8 +1175,8 @@ const stopResize = (e) => {
   isResizing.value = false
   resizePointerId = null
   emit('resizing', false)
-  Object.assign(document.body.style, previousBodyStyle)
-  previousBodyStyle = null
+  document.body.style.cursor = ''
+  document.body.style.userSelect = ''
   window.removeEventListener('pointermove', onPointerMove)
   window.removeEventListener('pointerup', stopResize)
   window.removeEventListener('pointercancel', stopResize)
@@ -1254,42 +1184,54 @@ const stopResize = (e) => {
 
 onMounted(() => {
   if (props.filesystemVisible) void refreshFileSystem({ silent: true })
+  syncFilesystemRefreshPolling()
 })
 
 onActivated(() => {
   const wasInactive = !componentActive.value
   componentActive.value = true
   if (wasInactive && props.visible && activeSection.value?.type === 'file') {
-    void refreshActivePreview()
-  } else if (wasInactive) {
-    if (props.filesystemVisible) void refreshFileSystem({ silent: true })
+    void emitRefresh()
+  } else if (wasInactive && activeTreeScope.value === 'workspace') {
+    void refreshWorkspaceTree({ force: true, refreshPreview: true })
+  } else if (wasInactive && props.filesystemVisible) {
+    void refreshFileSystem({ silent: true })
   }
+  syncFilesystemRefreshPolling()
 })
 
 onDeactivated(() => {
   componentActive.value = false
-  fileSearchOpen.value = false
-  stopResize()
   stopFilesystemRefreshPolling()
 })
 
 onUnmounted(() => {
-  stopResize()
   stopFilesystemRefreshPolling()
+  if (resizeFrameId) {
+    window.cancelAnimationFrame(resizeFrameId)
+    resizeFrameId = 0
+  }
+  window.removeEventListener('pointermove', onPointerMove)
+  window.removeEventListener('pointerup', stopResize)
+  window.removeEventListener('pointercancel', stopResize)
+  document.body.style.cursor = ''
+  document.body.style.userSelect = ''
 })
 
 watch(
   () => props.threadId,
   (threadId) => {
-    if (fileSearchScope.value === 'thread') fileSearchOpen.value = false
     filesystemRefreshGeneration += 1
     previewRequestSeq += 1
+    for (const [key, entry] of props.previewCache) {
+      if (!key.startsWith(`${threadId}:`)) continue
+      if (entry.file?.previewUrl) window.URL.revokeObjectURL(entry.file.previewUrl)
+      props.previewCache.delete(key)
+    }
     loadingFiles.value = false
-    filesystemLoaded.value = false
     dynamicTreeData.value = []
     expandedKeys.value = []
     selectedKeys.value = []
-    deletingPaths.value = new Set()
     filesystemError.value = ''
     if (threadId && props.filesystemVisible) {
       refreshFileSystem({ ensure: true })
@@ -1298,8 +1240,12 @@ watch(
 )
 
 watch(
-  [() => props.threadId, activePreviewTab],
-  () => void loadActivePreview(),
+  [
+    () => props.threadId,
+    () => props.activePreviewPath,
+    () => activePreviewTab.value
+  ],
+  loadActivePreview,
   { immediate: true }
 )
 
@@ -1307,105 +1253,91 @@ watch(
   () => props.filesystemVisible,
   (visible) => {
     if (!visible || !componentActive.value) return
-    void refreshFileSystem({ silent: true })
+    if (activeTreeScope.value === 'workspace') {
+      void refreshWorkspaceTree({ force: true, refreshPreview: true })
+    } else void refreshFileSystem({ silent: true })
   }
 )
 
 watch(
-  [workspaceTreeVisible, componentActive, () => props.filesystemRefreshVersions],
-  ([visible, active]) => {
-    if (visible && active) void refreshWorkspaceTree()
-  },
-  { immediate: true }
-)
-
-watch([() => props.visible, () => props.activeSectionKey], () => {
-  fileSearchOpen.value = false
-})
-
-watch(
   () => props.visible,
   (visible) => {
-    if (!visible) stopResize()
     if (visible && componentActive.value && activeSection.value?.type === 'file') {
       void loadActivePreview()
     }
   }
 )
 
-watch([() => props.filesystemPollingActive, componentActive], syncFilesystemRefreshPolling, { immediate: true })
+watch([() => props.filesystemPollingActive, componentActive], syncFilesystemRefreshPolling)
 
 watch(
-  () => props.filesystemRefreshVersions,
-  (versions, previous) => {
-    const changedThreads = [...versions].filter(([id, version]) => version !== previous.get(id)).map(([id]) => id)
-    for (const id of changedThreads) releaseFilePreviewCache(props.previewCache, id)
+  () => props.filesystemRefreshVersion,
+  () => {
+    releaseThreadPreviewCache()
     if (!props.visible || !componentActive.value) return
-    const rootChanged = changedThreads.includes(props.threadId)
     if (activeSection.value?.type === 'file') {
-      const tab = activePreviewTab.value
-      if (tab?.workspace && rootChanged) releaseFilePreviewCache(props.previewCache, 'workspace')
-      if (tab?.workspace ? rootChanged : changedThreads.includes(tab?.threadId)) void loadActivePreview()
-    } else if (rootChanged && props.filesystemVisible) {
+      if (activePreviewTab.value?.workspace) releaseWorkspacePreviewCache()
+      void loadActivePreview()
+    } else if (!props.filesystemVisible) {
+      return
+    } else if (activeTreeScope.value === 'workspace') {
+      void refreshWorkspaceTree({ force: true, refreshPreview: true })
+    } else {
       void refreshFileSystem({ silent: true, ensure: true })
     }
   }
 )
 
 watch(
-  activePreviewTab,
-  (tab) => {
-    if (!tab) return
-    if (tab.workspace) workspaceSelectedKeys.value = [tab.path]
-    else if (tab.threadId === props.threadId && tab.workdir) selectedKeys.value = [tab.path]
+  () => props.activePreviewPath,
+  (filePath) => {
+    selectedKeys.value = filePath ? [filePath] : []
+    workspaceSelectedKeys.value = filePath ? [filePath] : []
   }
 )
 watch(
   () => props.activeSectionKey,
   () => {
     void ensureActiveSectionVisible()
+    if (activeSection.value?.type === 'file' && activePreviewTab.value?.workspace) {
+      const cacheKey = workspacePreviewCacheKey(activePreviewTab.value.path)
+      const entry = props.previewCache.get(cacheKey)
+      if (entry?.file?.previewUrl) window.URL.revokeObjectURL(entry.file.previewUrl)
+      props.previewCache.delete(cacheKey)
+      void loadActivePreview()
+    } else if (activeSection.value?.type === 'file' && props.visible && componentActive.value) {
+      void loadActivePreview()
+    }
+    if (
+      props.activeSectionKey === 'file-tree' &&
+      activeTreeScope.value === 'workspace' &&
+      componentActive.value
+    ) {
+      void refreshWorkspaceTree({ force: true, refreshPreview: true })
+    }
+    syncFilesystemRefreshPolling()
   },
   { immediate: true }
 )
 </script>
 
 <style scoped lang="less">
-.resize-divider {
+.resize-handle {
   position: absolute;
-  inset: 0 auto 0 0;
-  width: 8px;
+  left: -2px;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 32px;
+  width: 4px;
   cursor: col-resize;
+  background: var(--gray-300);
+  border-radius: 2px;
   z-index: 10;
+  transition: background 0.2s;
   touch-action: none;
 
-  &::before {
-    content: '';
-    position: absolute;
-    inset: 0 auto 0 0;
-    width: 1px;
-    background: var(--gray-150);
-    transition: width 140ms ease, background-color 140ms ease;
-  }
-
-  &:hover::before,
-  &:focus-visible::before,
-  .agent-panel.resizing > &::before {
-    width: 3px;
-    background: var(--gray-400);
-  }
-
-  &:focus-visible {
-    outline: none;
-
-    &::before {
-      background: var(--gray-600);
-    }
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .resize-divider::before {
-    transition: none;
+  &:hover {
+    background: var(--main-400);
   }
 }
 
@@ -1417,6 +1349,11 @@ watch(
   flex-direction: column;
   position: relative;
   background: var(--gray-0);
+  transition: none;
+
+  &.resizing {
+    transition: none;
+  }
 
   .panel-header {
     border-bottom: 1px solid var(--gray-100);
@@ -1435,10 +1372,11 @@ watch(
 .panel-header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
   padding: 4px 12px;
   min-height: var(--header-height);
-  background: var(--gray-0);
+  background: var(--gray-50);
   border-bottom: 1px solid var(--gray-100);
   flex-shrink: 0;
 }
@@ -1477,6 +1415,7 @@ watch(
 
 .section-tabs {
   display: flex;
+  flex: 1;
   min-width: 0;
   align-items: center;
   gap: 4px;
@@ -1517,11 +1456,11 @@ watch(
   }
 
   &:hover {
-    background: var(--gray-50);
+    background: var(--gray-100);
   }
 
   &.active {
-    background: var(--gray-100);
+    background: var(--gray-0);
     color: var(--gray-900);
   }
 
@@ -1622,12 +1561,7 @@ watch(
   }
 }
 
-.add-section-btn {
-  flex-shrink: 0;
-}
-
 .window-actions {
-  margin-inline-start: auto;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -1642,6 +1576,7 @@ watch(
   flex-direction: column;
 }
 
+.file-section,
 .message-debug-section,
 .turn-sources-section {
   width: 100%;
@@ -1654,6 +1589,17 @@ watch(
   flex-direction: column;
 }
 
+.file-section {
+  display: flex;
+  flex-direction: column;
+}
+
+.files-display {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
 .preview-pane {
   flex: 1;
   width: 100%;
@@ -1664,83 +1610,65 @@ watch(
   overflow: hidden;
 }
 
-.panel-start {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  align-items: flex-start;
-  overflow: auto;
-  padding: clamp(16px, 15vh, 160px) 16px 16px;
-}
-
-.panel-start-actions {
-  display: grid;
-  gap: 8px;
-  width: min(100%, 320px);
-  margin: 0 auto;
-}
-
-.panel-start-icon {
-  margin: 0 auto 12px;
-  color: var(--gray-500);
-}
-
-.panel-start-action {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 44px;
-  padding: 8px 12px;
-  border: 1px solid var(--gray-150);
-  border-radius: 8px;
-  background: var(--gray-0);
-  color: var(--gray-900);
-  font-size: 14px;
-  text-align: left;
-  cursor: pointer;
-
-  > svg {
-    flex-shrink: 0;
-    color: var(--gray-600);
-  }
-
-  &:hover {
-    background: var(--gray-50);
-    border-color: var(--gray-200);
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--main-300);
-    outline-offset: 1px;
-  }
-}
-
 .tree-pane {
   flex: 1;
+  width: 100%;
+  height: 100%;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  padding: 0 6px;
-  overflow: hidden;
+  padding: 0 6px 6px;
 }
 
 .tree-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 36px;
-  flex-shrink: 0;
+  flex: 0 0 36px;
   gap: 8px;
   padding: 4px 4px 4px 8px;
   border-bottom: 1px solid var(--gray-100);
+  color: var(--gray-700);
+  font-size: 12px;
 }
 
-.tree-title {
-  color: var(--gray-700);
-  font-size: 13px;
-  font-weight: 600;
+.tree-scope-tabs {
+  display: flex;
+  align-items: center;
+}
+
+.tree-scope-separator {
+  width: 1px;
+  height: 10px;
+  margin: 0 8px;
+  background: var(--gray-200);
+}
+
+.tree-scope-tab {
+  border: 0;
+  background: transparent;
+  color: var(--gray-500);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  padding: 0;
+  cursor: pointer;
+  white-space: nowrap;
+
+  &:hover {
+    color: var(--gray-900);
+  }
+
+  &.active {
+    color: var(--main-600);
+    font-weight: 700;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--main-300);
+    outline-offset: 1px;
+  }
 }
 
 .tree-scope-pane {
@@ -1752,9 +1680,113 @@ watch(
 
 .tree-toolbar-actions {
   display: flex;
-  flex-shrink: 0;
   align-items: center;
   gap: 2px;
+}
+
+.files-display.has-preview.with-tree .tree-pane {
+  flex: 0 0 34%;
+  min-width: 260px;
+  max-width: 380px;
+  border-left: 1px solid var(--gray-100);
+}
+
+.preview-tabs-bar {
+  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--gray-100);
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.preview-tab {
+  min-width: 0;
+  max-width: 220px;
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--gray-150);
+  border-radius: 8px;
+  background: var(--gray-25);
+  color: var(--gray-700);
+  overflow: hidden;
+  flex-shrink: 0;
+
+  &.active {
+    border-color: var(--gray-200);
+    background: var(--gray-0);
+    color: var(--gray-1000);
+  }
+}
+
+.preview-tab-main {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 5px 6px 5px 8px;
+}
+
+.preview-tab-icon {
+  flex-shrink: 0;
+  font-size: 14px;
+}
+
+.preview-tab-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.preview-tab-close {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-right: 3px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--gray-500);
+  cursor: pointer;
+  padding: 0;
+  transition:
+    color 160ms ease,
+    background-color 160ms ease,
+    transform 160ms ease;
+
+  &:hover {
+    color: var(--gray-900);
+    background: var(--gray-100);
+    transform: scale(1.04);
+  }
+
+  &:active {
+    background: var(--gray-150);
+    transform: scale(0.96);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--main-400);
+    outline-offset: 1px;
+  }
 }
 
 .side-preview-shell {
@@ -1806,6 +1838,18 @@ watch(
   background: linear-gradient(180deg, var(--gray-25) 0%, var(--gray-0) 100%);
 }
 
+.preview-empty-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--gray-800);
+}
+
+.preview-empty-desc {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 .error-state {
   gap: 8px;
 }
@@ -1840,7 +1884,7 @@ watch(
   min-width: 0;
   font-family:
     -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--gray-800);
 }
 

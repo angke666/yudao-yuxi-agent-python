@@ -52,9 +52,6 @@ export const agentApi = {
    */
   getAgentDetail: (agentId) => apiGet(`/api/agent/${agentId}`),
 
-  checkThreadWorkdir: (threadId) =>
-    apiGet(`/api/agent/threads/${encodeURIComponent(threadId)}/workdir`),
-
   /** 直接读取公开内容页，轮次恢复可限定 Turn。 */
   getSessionItems: async (threadId, { after, turnId, limit = 100, order = 'desc' } = {}) => {
     const params = new URLSearchParams({ limit: String(limit), order })
@@ -106,9 +103,6 @@ export const agentApi = {
       `/api/v1/agents/sessions/${threadId}/state?include_relations=${includeRelations}`
     ),
 
-  getThreadModelMetrics: (threadId, signal) =>
-    apiGet(`/api/agent/threads/${encodeURIComponent(threadId)}/model-metrics`, { signal }),
-
   getCooperationSummary: (threadId) => apiGet(`/api/v1/agents/sessions/${threadId}/cooperation`),
 
   /**
@@ -147,7 +141,6 @@ export const agentApi = {
             yuxi: {
               mode: data.mode,
               attachment_file_ids: data.attachment_file_ids || [],
-              ...(data.mcps?.length ? { mcps: data.mcps } : {}),
               ...(data.mode !== 'steer'
                 ? {
                     model: data.model_spec,
@@ -254,7 +247,15 @@ export const agentApi = {
       `/api/v1/agents/sessions/${threadId}/events`,
       { events: [{ type: 'yuxi.session.input.cancel_input', input_id: inputId }] },
       { headers: { 'Idempotency-Key': idempotencyKey } }
-    )
+    ),
+
+  /**
+   * 获取 Run 状态
+   * @param {string} runId - run ID
+   * @returns {Promise<Object>}
+   */
+  getAgentRun: (threadId, runId, options = {}) =>
+    apiGet(`/api/v1/agents/sessions/${threadId}/runs/${runId}`, options)
 }
 
 // =============================================================================
@@ -294,7 +295,7 @@ export const threadApi = {
    * @param {string | null} after - 上一页的 last_id
    * @returns {Promise} - Session 资源分页
    */
-  getThreads: async (agentId = null, limit = 100, after = null, { isPinned = null, pageCache } = {}) => {
+  getThreads: (agentId = null, limit = 100, after = null, { isPinned = null } = {}) => {
     const params = new URLSearchParams({
       limit: String(limit)
     })
@@ -304,19 +305,7 @@ export const threadApi = {
       params.set('agent_id', agentId)
     }
     const url = `/api/v1/agents/sessions?${params.toString()}`
-    if (!pageCache) return apiGet(url)
-
-    const saved = pageCache.previous.get(url)
-    const headers = saved ? { 'If-None-Match': saved.etag } : undefined
-    // 侧栏持有本次应用会话的分页正文，浏览器禁用磁盘缓存时也能显式重新验证。
-    const response = await apiGet(url, { headers, cache: 'no-store' }, true, 'response')
-    const entry = response.status === 304
-      ? saved
-      : { etag: response.headers.get('ETag'), page: await response.json() }
-    if (!entry.etag) return entry.page
-    pageCache.next.set(url, entry)
-    // 页面存在乐观编辑，缓存正文始终对应服务端的 ETag。
-    return structuredClone(entry.page)
+    return apiGet(url)
   },
 
   /**
@@ -347,15 +336,14 @@ export const threadApi = {
    * @param {Object} metadata - 元数据
    * @returns {Promise} - 创建结果
    */
-  createThread: async (agentId, title, metadata, { requestId, projectId, workdirNamingText } = {}) => {
+  createThread: async (agentId, title, metadata, { requestId, projectId } = {}) => {
     const session = await apiPost(
-      '/api/agent/threads',
+      '/api/v1/agents/sessions',
       {
         agent_id: agentId,
         title: title ? Array.from(title).slice(0, 255).join('') : null,
         tool_approval_mode: metadata?.tool_approval_mode,
-        ...(projectId ? { project_id: projectId } : {}),
-        ...(workdirNamingText ? { workdir_naming_text: workdirNamingText } : {})
+        ...(projectId ? { project_id: projectId } : {})
       },
       { headers: { 'Idempotency-Key': requestId } }
     )
@@ -426,12 +414,14 @@ export const threadApi = {
   downloadThreadArtifact: (threadId, path) =>
     apiGet(threadApi.getThreadArtifactUrl(threadId, path, true), {}, true, 'blob'),
 
-  /** 读取当前用户最近收到的 Agent 交付物。 */
-  getRecentArtifacts: () => apiGet('/api/agent/artifacts/recent'),
-
-  /** 读取线程产物预览。 */
+  /** 读取允许跨 Project/User Data/Skills 的 artifact 预览字节。 */
   previewThreadArtifact: (threadId, path) =>
-    apiGet(`${threadApi.getThreadArtifactUrl(threadId, path)}?preview=true`, {}, true, 'blob'),
+    apiGet(
+      `${threadApi.getThreadArtifactUrl(threadId, path, false)}?preview=true`,
+      {},
+      true,
+      'blob'
+    ),
 
   /**
    * 保存交付物到指定 workspace 目录
@@ -458,5 +448,14 @@ export const threadApi = {
   parseDraftFile: (fileId, parseMethod) =>
     apiPost(`/api/agent/files/${fileId}/parse`, { parse_method: parseMethod }),
 
-  deleteDraftFile: (fileId) => apiDelete(`/api/v1/agents/files/${fileId}`)
+  deleteDraftFile: (fileId) => apiDelete(`/api/v1/agents/files/${fileId}`),
+
+  /**
+   * 删除附件
+   * @param {string} threadId
+   * @param {string} fileId
+   * @returns {Promise}
+   */
+  deleteThreadAttachment: (threadId, fileId) =>
+    apiDelete(`/api/v1/agents/sessions/${threadId}/attachments/${fileId}`)
 }

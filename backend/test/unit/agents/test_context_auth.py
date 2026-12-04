@@ -104,9 +104,7 @@ def test_get_configurable_items_filters_admin_fields_for_user():
     assert items["preload_skills"]["kind"] == "skills"
     assert items["mcps"]["default"] == []
     assert "默认不直接加载" in items["mcps"]["description"]
-    assert "不授予工具或连接器能力" in items["skills"]["description"]
-    assert items["plugins"]["default"] == []
-    assert items["plugins"]["supports_all"] is False
+    assert "MCP 依赖在激活后开放" in items["skills"]["description"]
     assert "summary_threshold" not in items
     assert "summary_keep_messages" not in items
     assert "summary_prompt" not in items
@@ -199,8 +197,7 @@ async def test_normalize_agent_context_config_defaults_mcps_off_and_filters_expl
             types.SimpleNamespace(slug="mcp-b", name="MCP B", description="", enabled=True),
         ]
 
-    async def fake_get_enabled_mcp_servers(*, db, direct_only):
-        assert direct_only
+    async def fake_get_enabled_mcp_servers(*, db=None):
         return [server for server in await fake_get_all_mcp_servers(db) if server.slug == "mcp-a"]
 
     async def fake_list_skills(_db, _user):
@@ -331,8 +328,7 @@ async def test_prepare_agent_runtime_context_filters_resources_and_derives_runti
     async def fake_get_all_mcp_servers(_db):
         return [types.SimpleNamespace(slug="mcp-a", name="MCP A", description="", enabled=True)]
 
-    async def fake_get_enabled_mcp_servers(*, db, direct_only):
-        assert direct_only
+    async def fake_get_enabled_mcp_servers(*, db=None):
         return [server for server in await fake_get_all_mcp_servers(db) if server.slug == "mcp-a"]
 
     async def fake_list_skills(_db, _user):

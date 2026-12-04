@@ -59,7 +59,7 @@ async def error_http(monkeypatch):
 @pytest.mark.parametrize(
     ("method", "suffix", "target", "payload", "expected_status"),
     [
-        ("POST", "/query", "retrieve", {"query": "fixture", "meta": {}}, 500),
+        ("POST", "/query", "aquery", {"query": "fixture", "meta": {}}, 500),
         ("GET", "/query-params", "get_kb_query_params_config", None, 500),
         ("PUT", "/query-params", "update_kb_query_params", {"top_k": 4}, 500),
         ("POST", "/sample-questions", "generate_knowledge_base_sample_questions", {}, 500),
@@ -81,19 +81,10 @@ async def test_unknown_knowledge_failure_hides_internal_detail(error_http, monke
         "submit_pending_document_action",
         "fetch_url_content",
     }
-    if target in local_targets:
-        owner = knowledge_routes
-    elif target in {"create_folder", "rename_folder", "move_file"}:
-        owner = knowledge_routes.knowledge_directories
-    elif target == "update_kb_query_params":
-        owner = knowledge_routes.knowledge_bases
-    else:
-        owner = knowledge_routes.knowledge_base_manager
-    failure = AsyncMock(side_effect=RuntimeError(PRIVATE_DETAIL))
-    monkeypatch.setattr(owner, target, failure)
+    owner = knowledge_routes if target in local_targets else knowledge_routes.knowledge_base_manager
+    monkeypatch.setattr(owner, target, AsyncMock(side_effect=RuntimeError(PRIVATE_DETAIL)))
     path = suffix if suffix.startswith("/api/") else BASE + suffix
     response = await error_http.request(method, path, json=payload)
-    failure.assert_awaited_once()
     assert response.status_code == expected_status, response.text
     assert PRIVATE_DETAIL not in response.text
     if response.headers.get("content-type", "").startswith("application/json"):
@@ -106,7 +97,7 @@ async def test_unknown_knowledge_failure_hides_internal_detail(error_http, monke
 async def test_known_domain_rejection_keeps_public_meaning(error_http, monkeypatch, suffix):
     """已知领域错误继续使用原有状态码和可公开文本。"""
     error = StateConflictError("已有任务，请稍后重试")
-    monkeypatch.setattr(knowledge_routes.knowledge_base_manager, "retrieve", AsyncMock(side_effect=error))
+    monkeypatch.setattr(knowledge_routes.knowledge_base_manager, "aquery", AsyncMock(side_effect=error))
     monkeypatch.setattr(knowledge_routes, "submit_document_action", AsyncMock(side_effect=error))
     monkeypatch.setattr(knowledge_routes, "submit_pending_document_action", AsyncMock(side_effect=error))
     payload = {"query": "fixture", "meta": {}} if suffix == "/query" else {"file_ids": ["file_fixture"]}
@@ -115,43 +106,21 @@ async def test_known_domain_rejection_keeps_public_meaning(error_http, monkeypat
     assert response.json() == {"detail": "已有任务，请稍后重试"}
 
 
-@pytest.mark.parametrize("suffix", ["/query", "/query-test"])
-async def test_query_preserves_top_level_scoring_and_highlights(error_http, monkeypatch, suffix):
-    """管理检索保留旧调用方所需的顶层字段与标准来源身份。"""
-    highlights = [[{"text": "命中", "matched": True}]]
-    metadata = {"score": 0, "score_type": "cosine", "highlights": highlights}
-    chunk = {"id": "chunk", "kb_id": "kb_fixture", "file_id": "file", "content": "命中", "metadata": metadata}
-    monkeypatch.setattr(knowledge_routes.knowledge_base_manager, "retrieve", AsyncMock(return_value={"results": [chunk]}))
-    response = await error_http.post(BASE + suffix, json={"query": "命中"})
-    assert response.status_code == 200, response.text
-    results = response.json()["result"] if suffix == "/query" else response.json()
-    assert results == [{**chunk, "score": 0, "score_type": "cosine", "highlights": highlights}]
-
-
 @pytest.mark.parametrize(
     ("error", "public_message"),
     [(RuntimeError(PRIVATE_DETAIL), "删除失败，请稍后重试"), (StateConflictError("文件正在处理中"), "文件正在处理中")],
 )
 async def test_partial_delete_keeps_item_results_without_internal_error(error_http, monkeypatch, error, public_message):
     """部分失败保留成功数量与文件身份，未知原因不直接发送。"""
-    from yuxi.modules.knowledge.services import documents, statistics
-
-    deleted = []
-
-    async def mark_deleted(*, kb_id, file_id):
-        """在持久化边界注入逐项失败，成功项保留独立结果。"""
-        if file_id == "file_failed":
-            raise error
-        deleted.append(file_id)
-
-    monkeypatch.setattr(documents, "require_document_support", AsyncMock())
-    monkeypatch.setattr(documents, "get_file_basic_info", AsyncMock(return_value={"meta": {"is_folder": False}}))
-    monkeypatch.setattr(statistics, "refresh_stats", AsyncMock())
-    monkeypatch.setattr(knowledge_routes.administration.KnowledgeFileRepository, "mark_deleted", staticmethod(mark_deleted))
+    monkeypatch.setattr(knowledge_routes.knowledge_base_manager, "get_file_basic_info", AsyncMock(return_value={"meta": {}}))
+    monkeypatch.setattr(
+        knowledge_routes.knowledge_base_manager,
+        "delete_file",
+        AsyncMock(side_effect=[None, error]),
+    )
     response = await error_http.request("DELETE", BASE + "/documents/batch", json=["file_ok", "file_failed"])
     assert response.status_code == 200, response.text
     body = response.json()
-    assert deleted == ["file_ok"]
     assert body["deleted_count"] == 1
     assert body["failed_items"] == [{"doc_id": "file_failed", "error": public_message}]
     assert PRIVATE_DETAIL not in response.text

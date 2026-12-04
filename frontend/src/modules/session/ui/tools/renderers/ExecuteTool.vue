@@ -1,9 +1,12 @@
 <template>
-  <BaseToolCall :tool-call="toolCall" :command="command">
+  <BaseToolCall :tool-call="toolCall">
     <template #header>
       <div class="sep-header">
-        <span v-if="command" class="description">{{ command }}</span>
-        <span v-else class="note">执行命令</span>
+        <span class="note">执行命令</span>
+        <span class="separator" v-if="command">|</span>
+        <span class="description" v-if="command">
+          <span class="code">{{ command }}</span>
+        </span>
       </div>
     </template>
   </BaseToolCall>
@@ -23,5 +26,9 @@ const props = defineProps({
 
 const parsedArgs = computed(() => parseToolCallArgs(props.toolCall))
 
-const command = computed(() => typeof parsedArgs.value?.command === 'string' ? parsedArgs.value.command : '')
+const command = computed(() => {
+  return parsedArgs.value.command || ''
+})
 </script>
+
+<style lang="less" scoped></style>

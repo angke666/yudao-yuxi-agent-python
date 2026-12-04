@@ -65,8 +65,8 @@ class Option:
                     resolved[field_key] = field.get("default", [])
                 continue
 
-            if field.get("type") in {"integer", "boolean"}:
-                resolved[field_key] = normalize_option_value(field, stored.get(field_key, field.get("default")), clamp_maximum=True)
+            if field.get("type") == "integer":
+                resolved[field_key] = normalize_option_value(field, stored.get(field_key, field.get("default")))
                 continue
 
             stored_value = stored.get(field_key)
@@ -181,23 +181,13 @@ async def invalidate_option_cache(key: str) -> None:
         logger.warning(f"Failed to invalidate option cache {key}: {exc}")
 
 
-def normalize_option_value(field: dict[str, Any], value: Any, *, clamp_maximum: bool = False) -> Any:
-    """校验配置类型与范围，读取已有配置时可限制超限整数的生效值。"""
-    if field.get("type") == "boolean":
-        if type(value) is not bool:
-            raise ValueError(f"{field['key']} 必须是布尔值")
-        return value
-
+def normalize_option_value(field: dict[str, Any], value: Any) -> Any:
+    """在配置持久化边界解析字段类型与有效范围。"""
     if field.get("type") == "integer":
         minimum = field.get("min", 0)
         if type(value) is not int or value < minimum:
             hint = "非负整数" if minimum <= 0 else f"不小于 {minimum} 的整数"
             raise ValueError(f"{field['key']} 必须是{hint}")
-        maximum = field.get("max")
-        if maximum is not None and value > maximum:
-            if clamp_maximum:
-                return maximum
-            raise ValueError(f"{field['key']} 不得大于 {maximum}")
         return value
 
     if field.get("type") == "list[str]":
@@ -210,19 +200,8 @@ def normalize_option_value(field: dict[str, Any], value: Any, *, clamp_maximum: 
     normalized = str(value or "").strip()
     if "choices" in field and normalized not in field["choices"]:
         raise ValueError(f"不支持的 {field['key']}: {normalized}")
-    if field.get("type") in {"url", "origin"} and normalized:
-        url = _URL_ADAPTER.validate_python(normalized)
-        if field["type"] == "origin":
-            if (
-                url.username is not None
-                or url.password is not None
-                or url.path not in {None, "/"}
-                or url.query is not None
-                or url.fragment is not None
-            ):
-                raise ValueError(f"{field['key']} 必须是不带账号、路径、查询和片段的 HTTP(S) 服务根地址")
-            return str(url).rstrip("/")
-        return str(url)
+    if field.get("type") == "url" and normalized:
+        return str(_URL_ADAPTER.validate_python(normalized))
     if field.get("type") == "ocr_engine" and normalized:
         from yuxi.infrastructure.document_parsing.engines import get_ocr_engine_ids
 

@@ -56,10 +56,8 @@
                 >
                   <a-dropdown
                     :trigger="['click']"
-                    :open="option.value === 'user' ? userPickers[scope.key].open.value : undefined"
                     placement="bottomRight"
                     overlay-class-name="share-selection-popover"
-                    @open-change="(open) => handleSelectionOpen(open, scope.key, option.value)"
                   >
                     <a-button
                       size="small"
@@ -84,45 +82,70 @@
                           </div>
                         </div>
                         <a-input
-                          :value="option.value === 'user' ? userPickers[scope.key].query.value : departmentSearch[scope.key]"
+                          v-model:value="selectionSearch[scope.key][option.value]"
                           size="small"
                           allow-clear
                           class="selection-search"
                           :placeholder="option.value === 'department' ? '搜索部门' : '搜索用户'"
                           @mousedown.stop
                           @click.stop
-                          @update:value="(value) => setSelectionSearch(scope.key, option.value, value)"
                         />
-                        <div class="selection-list">
-                          <template v-for="group in getSelectionGroups(scope.key, option.value)" :key="group.title">
-                            <div v-if="group.title" class="selection-group-title">{{ group.title }}</div>
-                            <div v-if="group.message" class="selection-empty" role="status">
-                              {{ group.message }}
-                            </div>
-                            <div
-                              v-for="item in group.options"
-                              :key="item.value"
-                              role="checkbox"
-                              :aria-checked="isSelected(scope.key, option.value, item.value)"
-                              tabindex="0"
-                              class="selection-item"
-                              :class="{ selected: isSelected(scope.key, option.value, item.value) }"
-                              @mousedown.stop
-                              @click.stop="toggleSelection(scope.key, option.value, item.value)"
-                              @keydown.enter.prevent="toggleSelection(scope.key, option.value, item.value)"
-                              @keydown.space.prevent="toggleSelection(scope.key, option.value, item.value)"
-                            >
-                              <span class="selection-item-content">
-                                <a-checkbox
-                                  :checked="isSelected(scope.key, option.value, item.value)"
-                                  @click.stop
-                                  @change="toggleSelection(scope.key, option.value, item.value, $event.target.checked)"
-                                />
-                                <span class="selection-label">{{ item.label }}</span>
-                              </span>
-                            </div>
-                          </template>
+                        <div
+                          v-if="getSelectionOptions(scope.key, option.value).length"
+                          class="selection-list"
+                        >
+                          <div
+                            v-for="item in getSelectionOptions(scope.key, option.value)"
+                            :key="item.value"
+                            role="checkbox"
+                            :aria-checked="isSelected(scope.key, option.value, item.value)"
+                            tabindex="0"
+                            class="selection-item"
+                            :class="{ selected: isSelected(scope.key, option.value, item.value) }"
+                            @mousedown.stop
+                            @click.stop="
+                              toggleSelection(
+                                scope.key,
+                                option.value,
+                                item.value,
+                                !isSelected(scope.key, option.value, item.value)
+                              )
+                            "
+                            @keydown.enter.prevent="
+                              toggleSelection(
+                                scope.key,
+                                option.value,
+                                item.value,
+                                !isSelected(scope.key, option.value, item.value)
+                              )
+                            "
+                            @keydown.space.prevent="
+                              toggleSelection(
+                                scope.key,
+                                option.value,
+                                item.value,
+                                !isSelected(scope.key, option.value, item.value)
+                              )
+                            "
+                          >
+                            <span class="selection-item-content">
+                              <a-checkbox
+                                :checked="isSelected(scope.key, option.value, item.value)"
+                                @click.stop
+                                @change="
+                                  toggleSelection(
+                                    scope.key,
+                                    option.value,
+                                    item.value,
+                                    $event.target.checked
+                                  )
+                                "
+                              />
+                              <span class="selection-label">{{ item.label }}</span>
+                            </span>
+                          </div>
                         </div>
+                        <div v-else class="selection-empty">暂无可选项</div>
                       </div>
                     </template>
                   </a-dropdown>
@@ -146,18 +169,16 @@
 </template>
 
 <script setup>
-import { computed, nextTick, reactive, ref, toRaw, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { Building2, Globe, Users, UserPlus } from '@lucide/vue'
 import { useUserStore } from '@/modules/identity'
 import { authApi } from '@/apis/auth_api'
 import { departmentApi } from '@/apis/department_api'
-import { useShareUserPicker } from '../model/shareUserPicker'
 
 const userStore = useUserStore()
 const departments = ref([])
-const departmentsLoaded = ref(false)
+const users = ref([])
 const syncingFromProps = ref(false)
-let emittedConfig
 
 const props = defineProps({
   modelValue: {
@@ -198,25 +219,10 @@ const baseShareModeOptions = [
 ]
 
 const scopes = reactive({ read_scope: null, manage_scope: null })
-const departmentSearch = reactive({ read_scope: '', manage_scope: '' })
-const userPickers = Object.fromEntries(
-  scopeOptions.map(({ key }) => [
-    key,
-    useShareUserPicker({
-      getOptions: authApi.getUserAccessOptions,
-      selectedUids: () => scopes[key]?.user_uids || [],
-      canSearch: () => userStore.isAdmin && !props.disabled,
-      manage: key === 'manage_scope'
-    })
-  ])
-)
-for (const { key } of scopeOptions) {
-  watch(
-    () => scopes[key]?.access_level,
-    (level) => { if (level !== 'user') userPickers[key].setOpen(false) },
-    { flush: 'sync' }
-  )
-}
+const selectionSearch = reactive({
+  read_scope: { department: '', user: '' },
+  manage_scope: { department: '', user: '' }
+})
 
 const currentDepartmentId = computed(() =>
   userStore.departmentId ? Number(userStore.departmentId) : null
@@ -310,12 +316,11 @@ const initConfig = () => {
 }
 
 const emitConfig = () => {
-  emittedConfig = {
+  emit('update:modelValue', {
     version: 2,
     read_scope: normalizeScope(scopes.read_scope),
     manage_scope: normalizeScope(scopes.manage_scope)
-  }
-  emit('update:modelValue', emittedConfig)
+  })
 }
 
 const toggleScope = (scopeKey, enabled) => {
@@ -345,6 +350,15 @@ const departmentOptions = computed(() =>
     value: Number(dept.id)
   }))
 )
+const userOptions = computed(() =>
+  users.value.map((user) => ({
+    label: user.department_name ? `${user.username}（${user.department_name}）` : user.username,
+    value: user.uid,
+    role: user.role,
+    department_id: user.department_id
+  }))
+)
+
 const getAccessCount = (scopeKey, accessLevel) => {
   const scope = scopes[scopeKey]
   if (accessLevel === 'department') return scope?.department_ids.length || 0
@@ -357,33 +371,14 @@ const getAccessSummary = (scopeKey, accessLevel) => {
   if (accessLevel === 'department') return `${scope?.department_ids.length || 0} 个部门可访问`
   return `${scope?.user_uids.length || 0} 个用户可访问`
 }
-const getSelectionGroups = (scopeKey, accessLevel) => {
-  if (accessLevel === 'department') {
-    const query = departmentSearch[scopeKey].trim().toLowerCase()
-    const options = departmentOptions.value.filter((item) => item.label.toLowerCase().includes(query))
-    return [{ title: '', options, message: options.length ? '' : '暂无可选项' }]
-  }
+const getSelectionOptions = (scopeKey, accessLevel) => {
+  let options = accessLevel === 'department' ? departmentOptions.value : userOptions.value
 
-  const { selected, candidates, status } = userPickers[scopeKey]
-  const messages = {
-    loading: '正在加载候选用户…',
-    error: '候选用户加载失败，请重新搜索或打开列表。',
-    ready: '暂无匹配的可添加用户',
-    idle: '暂无可添加用户'
+  if (scopeKey === 'manage_scope' && accessLevel === 'user') {
+    options = options.filter((item) => ['admin', 'superadmin'].includes(item.role))
   }
-  const groups = []
-  if (selected.value.length) groups.push({ title: '已选用户', options: selected.value })
-  groups.push({
-    title: '可添加用户',
-    options: candidates.value,
-    message: candidates.value.length ? '' : messages[status.value]
-  })
-  return groups
-}
-
-const setSelectionSearch = (scopeKey, accessLevel, value) => {
-  if (accessLevel === 'user') userPickers[scopeKey].query.value = value
-  else departmentSearch[scopeKey] = value
+  const query = selectionSearch[scopeKey][accessLevel].trim().toLowerCase()
+  return query ? options.filter((item) => item.label.toLowerCase().includes(query)) : options
 }
 const isSelected = (scopeKey, accessLevel, value) => {
   const scope = scopes[scopeKey]
@@ -392,14 +387,9 @@ const isSelected = (scopeKey, accessLevel, value) => {
     ? scope.department_ids.includes(Number(value))
     : scope.user_uids.includes(String(value))
 }
-const toggleSelection = (
-  scopeKey,
-  accessLevel,
-  value,
-  checked = !isSelected(scopeKey, accessLevel, value)
-) => {
+const toggleSelection = (scopeKey, accessLevel, value, checked) => {
+  if (props.disabled || !scopes[scopeKey]) return
   const scope = scopes[scopeKey]
-  if (props.disabled || scope?.access_level !== accessLevel) return
   if (accessLevel === 'department') {
     scope.department_ids = Array.from(
       new Set(
@@ -409,7 +399,6 @@ const toggleSelection = (
       )
     )
   } else {
-    if (checked && !userPickers[scopeKey].candidates.value.some((option) => option.value === value)) return
     scope.user_uids = Array.from(
       new Set(
         checked
@@ -424,32 +413,19 @@ const loadDepartments = async () => {
   try {
     const result = await departmentApi.getDepartments()
     departments.value = result || []
-    departmentsLoaded.value = true
   } catch (error) {
     console.error('加载部门列表失败:', error)
   }
 }
-
-const handleSelectionOpen = async (open, scopeKey, accessLevel) => {
-  if (accessLevel === 'user') {
-    userPickers[scopeKey].setOpen(open)
-  } else if (open && userStore.isAdmin && !departmentsLoaded.value) {
-    await loadDepartments()
+const loadUsers = async () => {
+  try {
+    users.value = await authApi.getUserAccessOptions()
+  } catch (error) {
+    console.error('加载用户列表失败:', error)
   }
 }
 
-watch(
-  () => props.modelValue,
-  (model, previous) => {
-    // 表单外切换对象时关闭旧弹层，自身 v-model 回传不打断当前编辑。
-    if (model !== previous && toRaw(model) !== emittedConfig) {
-      for (const picker of Object.values(userPickers)) picker.setOpen(false)
-    }
-    emittedConfig = undefined
-    initConfig()
-  },
-  { deep: true }
-)
+watch(() => props.modelValue, initConfig, { deep: true })
 watch(normalizedAllowedAccessLevels, initConfig)
 watch(
   scopes,
@@ -485,7 +461,11 @@ const hasManageScopeViolation = computed(() =>
   Boolean(scopes.manage_scope && !isManageScopeWithinRead(scopes.manage_scope))
 )
 
-initConfig()
+onMounted(() => {
+  initConfig()
+  loadDepartments()
+  loadUsers()
+})
 
 defineExpose({ scopes, validate })
 </script>
@@ -557,19 +537,10 @@ defineExpose({ scopes, validate })
   cursor: pointer;
 }
 
-.share-mode-card:not(.active):hover {
-  border-color: var(--gray-300);
-  background: var(--gray-50);
-}
-
+.share-mode-card:hover,
 .share-mode-card.active {
   border-color: var(--main-color);
-  background: var(--gray-0);
-}
-
-.share-mode-card:focus-visible {
-  outline: 2px solid var(--main-color);
-  outline-offset: 2px;
+  background: var(--main-10);
 }
 
 .card-header,
@@ -666,14 +637,6 @@ defineExpose({ scopes, validate })
   overflow-y: auto;
 }
 
-.selection-group-title {
-  margin: 4px 0;
-  padding-inline: 4px;
-  color: var(--gray-700);
-  font-size: 12px;
-  font-weight: 600;
-}
-
 .selection-item {
   display: flex;
   align-items: center;
@@ -684,25 +647,9 @@ defineExpose({ scopes, validate })
   cursor: pointer;
 }
 
-.selection-item:hover {
-  background: var(--gray-50);
-}
-
+.selection-item:hover,
 .selection-item.selected {
-  background: var(--gray-0);
-}
-
-:global(:root.dark) .share-mode-card.active,
-:global(:root.dark) .selection-item.selected {
-  background: color-mix(in srgb, var(--main-color) 12%, var(--gray-25));
-}
-
-:global(:root.dark) .share-mode-card.active {
-  border-color: var(--main-600);
-
-  .card-icon-wrapper {
-    color: var(--main-700);
-  }
+  background: var(--main-10);
 }
 
 .selection-item-content {
@@ -735,6 +682,11 @@ defineExpose({ scopes, validate })
     position: relative;
     padding: 12px 6px 10px;
     border-radius: 8px;
+  }
+
+  .share-mode-card:focus-visible {
+    outline: 2px solid var(--main-color);
+    outline-offset: 2px;
   }
 
   .card-main,

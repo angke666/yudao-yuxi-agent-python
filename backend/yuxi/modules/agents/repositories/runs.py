@@ -60,6 +60,24 @@ class AgentRunRepository:
         result = await self.db.execute(select(AgentRun).where(and_(AgentRun.id == run_id, AgentRun.uid == str(uid))))
         return result.scalar_one_or_none()
 
+    async def list_top_level_runs_after_sequence(
+        self, *, thread_id: str, uid: str, app_id: str | None, after_sequence: int, limit: int = 100
+    ) -> list[AgentRun]:
+        """按持久执行序号读取线程后续的顶层 Run。"""
+        result = await self.db.execute(
+            select(AgentRun)
+            .where(
+                AgentRun.thread_id == thread_id,
+                AgentRun.uid == uid,
+                AgentRun.app_id == app_id,
+                AgentRun.run_type.in_(TOP_LEVEL_RUN_TYPES),
+                AgentRun.execution_seq > after_sequence,
+            )
+            .order_by(AgentRun.execution_seq)
+            .limit(limit)
+        )
+        return list(result.scalars())
+
     async def list_thread_runs_after_sequence(
         self, *, thread_id: str, uid: str, app_id: str | None, after_sequence: int, limit: int = 100
     ) -> list[AgentRun]:
@@ -853,17 +871,6 @@ class AgentRunRepository:
         run.updated_at = lease_check_time
         await self.db.flush()
         return run, True
-
-    async def get_latest_attempt_identity(self, run_id: str) -> tuple[int, str] | None:
-        """读取最近一次领取的执行序号和沙盒 owner，包含已释放租约的 Attempt。"""
-        result = await self.db.execute(
-            select(AgentRunAttempt.attempt_no, AgentRunAttempt.worker_id)
-            .where(AgentRunAttempt.run_id == run_id)
-            .order_by(AgentRunAttempt.attempt_no.desc())
-            .limit(1)
-        )
-        row = result.one_or_none()
-        return (row.attempt_no, row.worker_id) if row is not None else None
 
     async def list_run_attempts(self, run_id: str) -> list[AgentRunAttempt]:
         """按执行序号读取一个 Run 的完整 attempt 历史。"""

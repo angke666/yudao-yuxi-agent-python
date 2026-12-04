@@ -27,7 +27,8 @@ export function getApiToken() {
 }
 
 /** 为普通 HTTP 与 Thread SSE 生成一致的认证头。 */
-export function getApiAuthHeaders(token = getApiToken()) {
+export function getApiAuthHeaders() {
+  const token = getApiToken()
   return token ? { Authorization: `Bearer ${token}` } : {}
 }
 

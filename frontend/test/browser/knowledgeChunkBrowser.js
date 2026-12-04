@@ -168,7 +168,8 @@ async (page) => {
   await search.fill('')
   for (const [theme, width] of [
     ['light', 1440],
-    ['dark', 1024]
+    ['dark', 1024],
+    ['dark', 768]
   ]) {
     await page.setViewportSize({ width, height: 900 })
     await page.evaluate((theme) => window.chunkUi.theme.setTheme(theme), theme)

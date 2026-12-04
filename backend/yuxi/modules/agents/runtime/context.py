@@ -7,8 +7,6 @@ from typing import Any, Literal, get_origin, get_type_hints
 
 from yuxi.infrastructure.observability.logging import logger
 from yuxi.modules.agents.runtime.tool_approval import DEFAULT_TOOL_APPROVAL_MODE
-from yuxi.modules.agents.scope import ActorScope
-from yuxi.modules.extensions.mcp.names import MCPToolSource
 from yuxi.modules.extensions.skills.resolved import SkillRuntimeSnapshot
 from yuxi.modules.system.options import system_options
 from yuxi.modules.workspace.filesystem import Workspace
@@ -167,8 +165,6 @@ class BaseContext:
         metadata={"name": "UID", "configurable": False, "description": "用来唯一标识一个用户"},
     )
 
-    actor_scope: ActorScope | None = field(default=None, repr=False, metadata={"configurable": False, "hide": True})
-
     run_id: str | None = field(
         default=None,
         metadata={"name": "运行 ID", "configurable": False, "hide": True},
@@ -207,10 +203,9 @@ class BaseContext:
     )
 
     skill_runtime_snapshot: SkillRuntimeSnapshot | None = field(default=None, repr=False, metadata={"configurable": False, "hide": True})
-    mcp_tool_sources: dict[str, MCPToolSource] | None = field(default=None, repr=False, metadata={"configurable": False, "hide": True})
+    mcp_tool_servers: dict[str, str] | None = field(default=None, repr=False, metadata={"configurable": False, "hide": True})
     registered_builtin_tool_names: set[str] | None = field(default=None, repr=False, metadata={"configurable": False, "hide": True})
     middleware_tool_names: set[str] = field(default_factory=set, repr=False, metadata={"configurable": False, "hide": True})
-    plugin_tool_names: set[str] = field(default_factory=set, repr=False, metadata={"configurable": False, "hide": True})
     mcp_tools: dict[str, list[Any]] = field(default_factory=dict, repr=False, metadata={"configurable": False, "hide": True})
     _runtime_prepared: bool = field(default=False, repr=False, metadata={"configurable": False, "hide": True})
     _resource_selections: dict[str, ResourceSelection] | None = field(
@@ -255,22 +250,12 @@ class BaseContext:
         },
     )
 
-    plugins: list[str] = field(
-        default_factory=list,
-        metadata={
-            "name": "插件",
-            "description": "选择智能体可以按需加载的完整能力；模型加载后才开放配套工具和连接器。",
-            "type": "list",
-            "kind": "plugins",
-        },
-    )
-
     mcps: ResourceSelection = field(
         default_factory=list,
         metadata={
-            "name": "连接器",
+            "name": "MCP服务器",
             "options": [],
-            "description": "选择智能体直接使用的连接器，默认不直接加载；插件的连接器在插件加载后开放。",
+            "description": "选择智能体直接使用的 MCP 服务，默认不直接加载；Skill 的依赖在激活时加载。",
             "type": "list",
             "kind": "mcps",
         },
@@ -281,7 +266,7 @@ class BaseContext:
         metadata={
             "name": "Skills",
             "options": [],
-            "description": ("选择共享和内置 Skill；个人 Skill 始终可用。Skill 提供操作说明，不授予工具或连接器能力。"),
+            "description": ("选择共享和内置 Skill；个人 Skill 始终可用。本地工具和 MCP 依赖在激活后开放，预加载从首轮开放。"),
             "type": "list",
             "kind": "skills",
         },
@@ -292,7 +277,8 @@ class BaseContext:
         metadata={
             "name": "预加载 Skills",
             "options": [],
-            "description": "创建 Agent Graph 时加载完整 Skill 说明。默认不预加载；选择全部时预加载当前已选的共享 Skill。",
+            "description": "创建 Agent Graph 时加载完整 Skill 说明，并从首轮开放其依赖工具。"
+            "默认不预加载；选择全部时预加载当前已选的共享 Skill。",
             "type": "list",
             "kind": "skills",
         },
@@ -370,7 +356,7 @@ class BaseContext:
         return {
             item.name: item.metadata.get("kind", item.name)
             for item in fields(cls)
-            if (types[item.name] is ResourceSelection or item.name == "plugins") and item.metadata.get("configurable", True)
+            if types[item.name] is ResourceSelection and item.metadata.get("configurable", True)
         }
 
     @classmethod
@@ -400,7 +386,7 @@ class BaseContext:
                         else None,
                         "description": f.metadata.get("description", ""),
                         "kind": f.metadata.get("kind", ""),
-                        "supports_all": f.name in resource_fields and f.name != "plugins",
+                        "supports_all": f.name in resource_fields,
                     }
 
         return configurable_items
@@ -433,7 +419,6 @@ async def resolve_agent_resource_options(
     *,
     db,
     user,
-    agent_id: int | None = None,
 ) -> dict[str, list[dict[str, str]]]:
     fields_to_load = resource_fields
     if not fields_to_load:
@@ -456,35 +441,13 @@ async def resolve_agent_resource_options(
     if "mcps" in fields_to_load:
         from yuxi.modules.extensions.mcp.service import get_enabled_mcp_servers
 
-        servers = await get_enabled_mcp_servers(db=db, direct_only=True)
+        servers = await get_enabled_mcp_servers(db=db)
         options["mcps"] = [_resource_option(server.slug, server.name, server.description) for server in servers]
-    if "plugins" in fields_to_load:
-        from yuxi.modules.extensions.plugins.registry import get_deployment_enabled_plugins
-        from yuxi.modules.extensions.skills.access import user_can_access_skill
-        from yuxi.modules.extensions.skills.repository import SkillRepository
-
-        options["plugins"] = []
-        repository = SkillRepository(db)
-        for plugin in get_deployment_enabled_plugins():
-            entry = await repository.get_by_slug(plugin.entry_skill)
-            if (
-                entry is None
-                or not user_can_access_skill(user, entry)
-                or (entry.bound_agent_id is not None and entry.bound_agent_id != agent_id)
-            ):
-                continue
-            options["plugins"].append(_resource_option(plugin.plugin_id, plugin.name, plugin.description))
     if "skills" in fields_to_load:
-        from yuxi.modules.extensions.plugins.registry import get_plugins
         from yuxi.modules.extensions.skills.repository import SkillRepository
 
         skills = await SkillRepository(db).list_enabled_readable(user)
-        plugin_entries = {plugin.entry_skill for plugin in get_plugins()}
-        options["skills"] = [
-            _resource_option(skill.slug, skill.name, skill.description)
-            for skill in skills
-            if skill.slug and skill.slug not in plugin_entries
-        ]
+        options["skills"] = [_resource_option(skill.slug, skill.name, skill.description) for skill in skills if skill.slug]
 
     return options
 
@@ -495,7 +458,6 @@ async def normalize_agent_context_config(
     db,
     user,
     context_schema: type[BaseContext] | None = None,
-    agent_id: int | None = None,
 ) -> dict:
     """按字段默认值展开资源选择，返回当前用户可用的运行列表。"""
     schema = context_schema or BaseContext
@@ -510,7 +472,7 @@ async def normalize_agent_context_config(
     excluded_fields = {"preload_skills", "knowledges"}
     fields_to_load = {kind for name, kind in resource_fields.items() if name not in excluded_fields and normalized[name]}
     if fields_to_load:
-        resource_options = await resolve_agent_resource_options(fields_to_load, db=db, user=user, agent_id=agent_id)
+        resource_options = await resolve_agent_resource_options(fields_to_load, db=db, user=user)
         for name, kind in resource_fields.items():
             if name not in excluded_fields and normalized[name]:
                 normalized[name] = _resolve_resource_selection(normalized[name], [option["key"] for option in resource_options[kind]])
@@ -559,15 +521,7 @@ async def refresh_agent_context_resources(context: BaseContext, *, db, user, age
     if selections is None:
         selections = {name: getattr(context, name) for name in resource_fields}
         context._resource_selections = selections
-    if agent is None and getattr(context, "agent_slug", None):
-        from yuxi.modules.agents.repositories.definitions import AgentRepository
-
-        agent = await AgentRepository(db).get_visible_by_slug(slug=context.agent_slug, user=user)
-        if agent is None:
-            raise PermissionError("智能体不存在或无权限访问")
-    normalized = await normalize_agent_context_config(
-        selections, db=db, user=user, context_schema=type(context), agent_id=agent.id if agent else None
-    )
+    normalized = await normalize_agent_context_config(selections, db=db, user=user, context_schema=type(context))
     for name in resource_fields:
         setattr(context, name, normalized[name])
 
@@ -581,40 +535,13 @@ async def refresh_agent_context_resources(context: BaseContext, *, db, user, age
     )
 
 
-def parse_resource_selection(field_name: str, value: Any) -> ResourceSelection:
-    """解析资源选择的持久格式和顺序，不查询当前部署目录。"""
-    if field_name == "plugins":
-        if not isinstance(value, list):
-            raise ValueError("智能体插件必须是显式 ID 列表，不支持 all")
+def validate_resource_selection(field_name: str, value: Any) -> ResourceSelection:
+    """统一校验全部或显式列表的资源选择协议。"""
     if value == "all":
         return "all"
     if not isinstance(value, list) or any(not isinstance(item, str) or not item.strip() for item in value):
         raise ValueError(f'智能体资源字段 {field_name} 必须是"all" 或非空字符串组成的列表')
     return list(dict.fromkeys(item.strip() for item in value))
-
-
-def validate_resource_selection(field_name: str, value: Any) -> ResourceSelection:
-    """按当前部署进一步校验显式资源选择。"""
-    selected = parse_resource_selection(field_name, value)
-    if selected == "all":
-        return "all"
-    if field_name == "mcps":
-        from yuxi.modules.extensions.mcp.builtin import supports_direct_mcp_selection
-
-        if any(not supports_direct_mcp_selection(slug) for slug in selected):
-            raise ValueError("该连接器通过插件启用，请在智能体配置中选择对应插件")
-    if field_name == "plugins":
-        from yuxi.modules.extensions.plugins.registry import get_plugin
-
-        for plugin_id in selected:
-            get_plugin(plugin_id)
-    if field_name in {"skills", "preload_skills"} and selected:
-        from yuxi.modules.extensions.plugins.registry import get_plugins
-
-        plugin_entries = {plugin.entry_skill for plugin in get_plugins()}
-        if plugin_entries.intersection(selected):
-            raise ValueError("插件入口 Skill 不能独立选择，请启用对应插件")
-    return selected
 
 
 def _resolve_resource_selection(selection: ResourceSelection, available: list[str]) -> list[str]:

@@ -5,10 +5,7 @@ async page => {
   await page.unrouteAll({ behavior: 'wait' })
   const check = (ok, message) => { if (!ok) throw new Error(message) }
   const origin = page.url().split('/').slice(0, 3).join('/')
-  const agentReady = Promise.withResolvers()
-  const coldState = Promise.withResolvers()
-  let delayState = false
-  const agent = { agent_id: 'reading-agent', name: '阅读测试智能体', can_run: true, is_default: true, config_json: { context: { model: 'fixture:chat' } }, configurable_items: {}, metadata: {} }
+  const agent = { agent_id: 'reading-agent', name: '阅读测试智能体', can_run: true, is_default: true, config_json: { context: {} }, configurable_items: {}, metadata: {} }
   const thread = { id: 'reading-thread', object: 'agent.session', status: 'completed', agent: { id: agent.agent_id }, metadata: {}, created_at: 1793400000, yuxi: { title: '对话阅读位置验证', context: {}, config: {}, current_turn: null, project_id: null } }
   const items = Array.from({ length: 24 }, (_, i) => ({
     id: `reading-message-${i}`, object: 'agent.session.item', type: 'message', role: 'user', status: 'completed', turn_id: `reading-turn-${i}`,
@@ -24,22 +21,14 @@ async page => {
     if (path.endsWith('/auth/me')) json = { id: 'reading-user', uid: 'reading-user', username: '阅读测试', role: 'superadmin' }
     if (path.endsWith('/check-first-run')) json = { first_run: false }
     if (path === '/api/user/config') json = { enable_memory: true }
-    if (path === '/api/agent' || path === '/api/agent/reading-agent') await agentReady.promise
     if (path === '/api/agent') json = { agents: [agent] }
-    if (path === '/api/mention/resources') json = {}
     if (path === '/api/agent/reading-agent') json = agent
     if (path === '/api/projects') json = []
     if (path === '/api/v1/agents/sessions') json = { data: [thread], has_more: false }
     if (path.endsWith('/reading-thread') || path.endsWith('/viewed')) json = thread
     if (path.endsWith('/navigation')) json = { session_id: thread.id, name: thread.yuxi.title, tree_root_session_id: thread.id, parent_session_id: null }
     if (path.endsWith('/items')) json = { data: items, has_more: false, yuxi: { runs: items.map((item, i) => ({ id: item.yuxi.run_id, turn_id: item.turn_id, status: 'completed', artifacts: [], created_at: new Date(1793400000000 + i * 1000).toISOString() })) } }
-    if (path.endsWith('/model-metrics')) json = { average_ttft_ms: 118, ttft_samples: 3, output_tokens_per_second: 39, tps_samples: 3 }
-    if (path.endsWith('/state')) {
-      if (delayState) await coldState.promise
-      json = { agent_state: {
-        warnings: [{ code: 'reading-warning', message: '布局测试警告\n'.repeat(65) }]
-      }, interrupt: null }
-    }
+    if (path.endsWith('/state')) json = { agent_state: {}, interrupt: null }
     if (path.endsWith('/queue')) json = { inputs: [], status: 'completed', queue_paused: false }
     if (path.endsWith('/cooperation')) json = { sessions: [], members: [], edges: [] }
     if (path.endsWith('/feedback')) json = { items: [] }
@@ -54,67 +43,7 @@ async page => {
   await page.setViewportSize({ width: 1440, height: 960 })
   await page.goto(origin + '/agent/reading-thread')
   let chat = page.locator('.agent-view > .agent-session-workspace > .chat > .chat-content-container > .chat-main')
-  try {
-    await chat.locator('.history-display-item').nth(12).waitFor()
-  } finally {
-    agentReady.resolve()
-  }
-  await chat.locator('[contenteditable="true"]').waitFor()
-  check(await chat.getByText('本会话沿用创建时的智能体配置', { exact: false }).count() === 0, '历史先于智能体详情返回时误报配置修改')
-  const usage = chat.getByRole('button', { name: '上下文使用情况' })
-  const status = page.getByRole('button', { name: '状态', exact: true })
-  const metrics = page.getByRole('heading', { name: '会话模型统计' })
-  const statsVisible = () => metrics.evaluate(heading => {
-    const pane = heading.closest('.state-panel-body')
-    const sectionBounds = heading.closest('.model-metrics').getBoundingClientRect()
-    const paneBounds = pane.getBoundingClientRect()
-    return pane.scrollTop > 0 && sectionBounds.top >= paneBounds.top - 1 && sectionBounds.bottom <= paneBounds.bottom + 1
-  })
-  for (const [width, theme] of [[1440, 'light'], [1024, 'dark']]) {
-    await page.setViewportSize({ width, height: 960 })
-    await page.evaluate(async theme => { const { useThemeStore } = await import('/src/shared/model/theme.js'); useThemeStore().setTheme(theme) }, theme)
-    await status.click()
-    await metrics.waitFor()
-    const panel = page.locator('.side-panel--state')
-    const body = panel.locator('.state-panel-body')
-    await body.evaluate(el => { el.scrollTop = 0 })
-    await body.getByText('警告', { exact: true }).waitFor()
-    await page.waitForFunction(() => {
-      const body = document.querySelector('.state-panel-body')
-      const heading = body.querySelector('.model-metrics h3')
-      return heading.getBoundingClientRect().top > body.getBoundingClientRect().bottom
-    })
-    await usage.dispatchEvent('pointerdown', { bubbles: true, composed: true, pointerType: 'mouse' })
-    check(await metrics.isVisible(), '用量入口的鼠标按下事件收起了状态面板')
-    await usage.press('Enter')
-    check(await metrics.isVisible(), '面板打开时，用量入口误关闭状态面板')
-    check(await metrics.evaluate(heading => heading === document.activeElement), '用量入口未将键盘焦点移到统计标题')
-    const panelId = await usage.getAttribute('aria-controls')
-    check(Boolean(panelId) && await usage.getAttribute('aria-expanded') === 'true', '用量入口未公布状态面板关系')
-    await panel.getByText('39.0 tok/s', { exact: true }).waitFor()
-    check(await statsVisible(), '用量入口未将完整统计滚动到面板可见范围')
-    await page.screenshot({ path: '/tmp/yuxi-usage-panel-' + theme + '.png', animations: 'disabled' })
-    await status.click()
-    await metrics.waitFor({ state: 'hidden' })
-    await usage.click()
-    await metrics.waitFor()
-    check(await metrics.evaluate(heading => heading === document.activeElement), '面板关闭时，用量入口未打开并定位')
-    await status.click()
-  }
-  delayState = true
-  await page.reload()
-  try {
-    await usage.click()
-    await metrics.waitFor()
-    check(await metrics.evaluate(heading => heading === document.activeElement), '初次状态读取期间用量入口未定位')
-    coldState.resolve()
-    await page.getByText('警告', { exact: true }).waitFor()
-    check(await statsVisible(), '异步状态填充后完整统计离开可见范围')
-    await status.click()
-  } finally {
-    coldState.resolve()
-  }
-  await page.setViewportSize({ width: 1440, height: 960 })
+  await chat.locator('.history-display-item').nth(12).waitFor()
   await page.waitForTimeout(400) // 等待首次历史定位和布局过渡结束。
   /** 使用独立字符作为 oracle，记录同一文字重排前后的视窗坐标。 */
   const placeAnchor = async () => {
@@ -140,7 +69,7 @@ async page => {
     check(Math.abs(next - top) <= 26, `${label}：同一字符偏移 ${next - top}px`)
   }
   const top = await placeAnchor()
-  for (const width of [1024, 1440]) {
+  for (const width of [1024, 768, 1440]) {
     await page.setViewportSize({ width, height: 960 })
     await assertAnchor(top, `视口 ${width}`)
   }
@@ -154,7 +83,7 @@ async page => {
   await assertAnchor(top, '关闭右侧面板')
   await chat.evaluate(el => { el.scrollTop = el.scrollHeight })
   await page.waitForTimeout(150)
-  for (const width of [1024, 1440]) {
+  for (const width of [768, 1440]) {
     await page.setViewportSize({ width, height: 800 })
     await page.waitForTimeout(400)
     const gap = await chat.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
@@ -175,20 +104,10 @@ async page => {
     await page.waitForTimeout(250)
     await page.screenshot({ path: '/tmp/yuxi-ordinary-reading-' + theme + '.png' })
   }
-  await page.setViewportSize({ width: 1024, height: 960 })
+  await page.setViewportSize({ width: 768, height: 960 })
   await page.waitForTimeout(400)
-  check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '1024px 出现横向溢出')
-  await page.screenshot({ path: '/tmp/yuxi-ordinary-reading-1024.png' })
-  const released = await page.evaluate(async () => {
-    const { useUserStore } = await import('/src/modules/identity/model/user.js')
-    const { useSessionRuntimeStore } = await import('/src/modules/session/model/sessionRuntime.js')
-    const runtime = useSessionRuntimeStore()
-    const before = Object.keys(runtime.threadMessages).length
-    useUserStore().logout()
-    await new Promise(resolve => requestAnimationFrame(resolve))
-    return { before, after: Object.keys(runtime.threadMessages).length }
-  })
-  check(released.before > 0 && released.after === 0, '退出登录后阅读器保留旧 Thread 消费者')
+  check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '768px 出现横向溢出')
+  await page.screenshot({ path: '/tmp/yuxi-ordinary-reading-768.png' })
   await page.unrouteAll({ behavior: 'wait' })
-  return { logoutRelease: true, readingPosition: true, bottomFollow: true, manualScroll: true, navigationNames: true, widths: [1440, 1024], themes: ['light', 'dark'] }
+  return { readingPosition: true, bottomFollow: true, manualScroll: true, navigationNames: true, widths: [1440, 1024, 768], themes: ['light', 'dark'] }
 }

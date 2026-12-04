@@ -14,12 +14,10 @@ PYTEST_CMD=(
 )
 # 会话协作 E2E 单文件耗时约占整个批次的三分之二，CI 将它与其余生命周期文件分拓扑并行；
 # e2e 始终等于两个子集之和，保持本地一次性运行的入口不变。
-# 软配额 E2E 需要小额度的独立部署与重建，由 system-tests 直接调用，不计入下列子集。
 LIFECYCLE_COOPERATION_E2E_TESTS=(
     test/e2e/test_session_cooperation_e2e.py
 )
 LIFECYCLE_CORE_E2E_TESTS=(
-    test/e2e/test_image_skill_e2e.py
     test/e2e/test_agent_lifecycle_e2e.py
     test/e2e/test_input_projection_recovery_e2e.py
     test/e2e/test_draft_attachments_e2e.py
@@ -27,10 +25,7 @@ LIFECYCLE_CORE_E2E_TESTS=(
     test/e2e/test_agent_lifecycle_key_scope_e2e.py
     test/e2e/test_openai_events_e2e.py
     test/e2e/test_agent_feedback_e2e.py
-    test/e2e/test_session_model_metrics_e2e.py
-    test/e2e/test_scheduled_task_tools.py
     test/e2e/test_mcp_personal_credentials.py
-    test/e2e/test_session_mcp_selection_e2e.py
     test/e2e/test_session_mentions_e2e.py
     test/e2e/test_malformed_tool_recovery_e2e.py
     test/e2e/test_session_config_e2e.py::test_session_approval_selection_reaches_worker_without_legacy_agent_default

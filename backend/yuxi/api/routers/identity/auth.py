@@ -83,15 +83,6 @@ class UserProfileUpdate(BaseModel):
     phone_number: str | None = None
 
 
-class PasswordChange(BaseModel):
-    """本人修改密码的请求，不接受目标用户标识。"""
-
-    model_config = ConfigDict(extra="forbid")
-
-    current_password: str = Field(min_length=1)
-    new_password: str = Field(min_length=8)
-
-
 class UserResponse(BaseModel):
     id: int
     username: str
@@ -285,7 +276,7 @@ async def check_first_run():
 async def initialize_admin(admin_data: InitializeAdmin, db: AsyncSession = Depends(get_db)):
     """初始化系统管理员并直接返回登录令牌。"""
     # 验证用户ID格式（只支持字母数字和下划线）
-    if not re.fullmatch(r"[a-zA-Z0-9_]+", admin_data.uid):
+    if not re.match(r"^[a-zA-Z0-9_]+$", admin_data.uid):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="用户ID只能包含字母、数字和下划线",
@@ -343,17 +334,6 @@ async def update_profile(
 ):
     """适配用户写入请求与领域结果。"""
     return await user_service.update_profile(db, current_user=current_user, **profile_data.model_dump())
-
-
-@auth.put("/password")
-async def change_password(
-    data: PasswordChange,
-    current_user: User = Depends(get_required_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """校验原密码后修改当前本地用户的密码。"""
-    await user_service.change_password(db, current_user=current_user, **data.model_dump())
-    return {"message": "密码修改成功"}
 
 
 # --- 用户管理 ---
@@ -437,32 +417,11 @@ async def read_users(
 async def read_user_access_options(
     skip: int = 0,
     limit: int = 1000,
-    search: str | None = None,
-    include_uids: str | None = None,
-    roles: str | None = None,
     current_user: User = Depends(get_admin_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """获取用户访问选项（管理员权限）。
-
-    ``search`` 服务端按用户名/UID/手机号模糊匹配；``include_uids`` 逗号分隔，
-    用于把已选用户回填进结果（``limit=0`` 只返回已选用户）；``roles`` 逗号
-    分隔白名单（user/admin/superadmin），先按角色收窄再取前 limit 条。
-    """
-    parsed_roles = [token.strip() for token in (roles or "").split(",") if token.strip()]
-    if invalid := [role for role in parsed_roles if role not in {"user", "admin", "superadmin"}]:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"不支持的角色筛选: {'、'.join(invalid)}",
-        )
-    return await user_service.list_access_options(
-        db,
-        skip=skip,
-        limit=limit,
-        search=search,
-        include_uids=[token.strip() for token in (include_uids or "").split(",") if token.strip()],
-        roles=parsed_roles or None,
-    )
+    """获取用户访问选项（管理员权限）。"""
+    return await user_service.list_access_options(db, skip=skip, limit=limit)
 
 
 @auth.get("/users/{user_id}", response_model=UserResponse)

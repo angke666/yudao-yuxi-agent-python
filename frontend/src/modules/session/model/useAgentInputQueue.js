@@ -11,7 +11,6 @@ const controlKey = () =>
 /** 将持久 Input 队列投影到当前 Thread，并跟踪领取结果。 */
 export function useAgentInputQueue({
   getThreadState,
-  isCurrentThreadState = (threadId, state) => getThreadState(threadId) === state,
   isThreadActive = () => true,
   onInputConsumed,
   onStreamError
@@ -56,15 +55,17 @@ export function useAgentInputQueue({
     const monitor = ts.inputQueueMonitor
     monitor.inputIds.add(inputId)
     if (monitor.inputIds.size > 1) return
-    const { signal } = monitor.controller
 
     const poll = async () => {
+      if (monitor.controller.signal.aborted) return
       let retryDelay = 1000
       for (const currentInputId of [...monitor.inputIds]) {
-        if (signal.aborted) return
+        if (monitor.controller.signal.aborted) return
         try {
-          const input = await agentApi.getThreadInput(threadId, currentInputId, { signal })
-          if (signal.aborted) return
+          const input = await agentApi.getThreadInput(threadId, currentInputId, {
+            signal: monitor.controller.signal
+          })
+          if (monitor.controller.signal.aborted) return
           if (input.status === 'consumed' && input.run_id) {
             advanceSnapshot(threadId)
             const state = getThreadState(threadId)
@@ -73,10 +74,8 @@ export function useAgentInputQueue({
             delete state.optimisticInputs[currentInputId]
             if (state.pendingInputId === currentInputId) state.pendingInputId = null
             // Input 只拥有历史归属；当前执行由持久 Turn 恢复入口选择。
-            const resumed = await onInputConsumed?.(threadId)
-            // 恢复期间可能已重置观察，旧轮询的结果不能清理新观察。
-            if (signal.aborted) return
-            if (resumed !== false) stopInputMonitor(threadId, currentInputId)
+            if (await onInputConsumed?.(threadId) !== false)
+              stopInputMonitor(threadId, currentInputId)
             continue
           }
           if (input.status === 'cancelled') {
@@ -90,7 +89,7 @@ export function useAgentInputQueue({
             onStreamError?.(threadId, currentInputId, 'cancelled')
           }
         } catch (error) {
-          if (signal.aborted || error?.name === 'AbortError') return
+          if (error?.name === 'AbortError') return
           if (error?.status >= 400 && error.status < 500 && error.status !== 429) {
             stopInputMonitor(threadId, currentInputId)
             onStreamError?.(threadId, currentInputId, 'unavailable')
@@ -100,8 +99,10 @@ export function useAgentInputQueue({
           }
         }
       }
-      if (!signal.aborted && monitor.inputIds.size > 0) {
+      if (!monitor.controller.signal.aborted && monitor.inputIds.size > 0) {
         monitor.timer = setTimeout(poll, retryDelay)
+      } else {
+        stopInputQueueMonitor(ts)
       }
     }
     void poll()
@@ -141,7 +142,7 @@ export function useAgentInputQueue({
     if (threadId) await syncQueuedInputs(threadId)
   }
 
-  const changeInput = async (action, threadId, inputId, onExecutionError) => {
+  const changeInput = async (action, threadId, inputId) => {
     const ts = getThreadState(threadId)
     if (
       !ts ||
@@ -154,7 +155,6 @@ export function useAgentInputQueue({
     try {
       const command = action === 'promote' ? agentApi.promoteThreadInput : agentApi.cancelThreadInput
       await command(threadId, inputId, commandKeys.get(key))
-      if (!isCurrentThreadState(threadId, ts)) return false
       commandKeys.delete(key)
       advanceSnapshot(threadId)
       if (action === 'cancel') {
@@ -164,10 +164,8 @@ export function useAgentInputQueue({
           delete ts.optimisticInputs[inputId]
       }
       await syncQueuedInputs(threadId)
-      return isCurrentThreadState(threadId, ts)
+      return true
     } catch (error) {
-      if (!isCurrentThreadState(threadId, ts)) return false
-      onExecutionError?.(threadId, error)
       if (error?.status === 409) {
         commandKeys.delete(key)
         await syncQueuedInputs(threadId)
@@ -178,20 +176,17 @@ export function useAgentInputQueue({
   }
 
   const cancelInput = (threadId, inputId) => changeInput('cancel', threadId, inputId)
-  const promoteInput = (threadId, inputId, onExecutionError) => changeInput('promote', threadId, inputId, onExecutionError)
+  const promoteInput = (threadId, inputId) => changeInput('promote', threadId, inputId)
 
-  const continueQueue = async (threadId, onExecutionError) => {
+  const continueQueue = async (threadId) => {
     const ts = getThreadState(threadId)
     if (!ts || ts.continueQueueInFlight) return false
     ts.continueQueueInFlight = true
     try {
       await agentApi.continueThreadQueue(threadId, controlKey())
-      if (!isCurrentThreadState(threadId, ts)) return false
       await syncQueuedInputs(threadId)
-      return isCurrentThreadState(threadId, ts)
+      return true
     } catch (error) {
-      if (!isCurrentThreadState(threadId, ts)) return false
-      onExecutionError?.(threadId, error)
       handleChatError(error, 'continue_queue')
       return false
     } finally {

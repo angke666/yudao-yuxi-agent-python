@@ -86,15 +86,20 @@ const emit = defineEmits(['update:activeKey'])
 
 .loading-bar {
   position: absolute;
-  width: 100%;
+  width: 30%;
   height: 100%;
   background: var(--main-color);
-  animation: extension-loading-bar 2s ease-in-out infinite;
+  animation: extension-loading-bar 1.5s infinite linear;
 }
 
 @keyframes extension-loading-bar {
-  0%, 100% { opacity: 0.25; }
-  50% { opacity: 0.7; }
+  from {
+    left: -30%;
+  }
+
+  to {
+    left: 100%;
+  }
 }
 
 .extension-detail-tabs {

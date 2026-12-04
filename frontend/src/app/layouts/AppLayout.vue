@@ -3,15 +3,16 @@ import { ref, onMounted, onUnmounted, computed, provide, watch } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import {
+  BarChart3,
   ClipboardList,
   LibraryBig,
+  Box,
   HardDrive,
   PanelLeft,
   PanelLeftOpen,
   MessageCircle,
   SquarePen,
   Search,
-  UserRoundCog,
 } from '@lucide/vue'
 
 import { healthApi } from '@/apis/system_api'
@@ -29,7 +30,6 @@ import UserInfoComponent from '@/modules/settings/ui/UserInfoComponent.vue'
 import BackgroundJobsDrawer from '@/modules/background-jobs/ui/BackgroundJobsDrawer.vue'
 import SettingsModal from '@/modules/settings/ui/SettingsModal.vue'
 import SessionNavigation from '@/modules/session/ui/SessionNavigation.vue'
-import AgentNavIcon from './AgentNavIcon.vue'
 import { createSessionRouteCache } from './sessionRouteCache'
 
 const configStore = useConfigStore()
@@ -42,6 +42,7 @@ const projectsStore = useProjectsStore()
 const jobsStore = useBackgroundJobsStore()
 const userStore = useUserStore()
 const { activeCount: activeCountRef, isDrawerOpen } = storeToRefs(jobsStore)
+const { threadCreationInFlight } = storeToRefs(chatThreadsStore)
 
 // Add state for settings modal
 const showSettingsModal = ref(false)
@@ -96,34 +97,14 @@ const handleGlobalKeydown = (e) => {
   }
 }
 
-let discoveryRequest = null
-let discoveryComplete = false
-
-/** 页面可见时重试未完成的能力发现，共用在途请求。 */
-async function discoverDeployment() {
-  if (discoveryComplete || discoveryRequest) return
-  const request = healthApi.getDiscovery()
-  discoveryRequest = request
-  try {
-    const data = await request
-    if (discoveryRequest !== request) return
-    discoveryComplete = true
-    if (data?.capabilities?.features?.knowledge === true) void getRemoteKnowledgeBase()
-  } catch (error) {
-    if (discoveryRequest === request) console.warn('加载系统能力失败，将在页面可见时重试:', error)
-  } finally {
-    if (discoveryRequest === request) discoveryRequest = null
-  }
-}
-
-function handleDiscoveryVisibility() {
-  if (document.visibilityState === 'visible') void discoverDeployment()
-}
-
 onMounted(() => {
   window.addEventListener('keydown', handleGlobalKeydown)
-  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', handleDiscoveryVisibility)
-  void discoverDeployment()
+  // 可选能力未明确开启或发现失败时，跳过知识库请求；普通导航独立加载。
+  void healthApi.getDiscovery().then((data) => {
+    if (data?.capabilities?.features?.knowledge === true) void getRemoteKnowledgeBase()
+  }).catch((error) => {
+    console.warn('加载系统能力失败，跳过知识库列表:', error)
+  })
   // 各 Store 自行处理错误，导航不等待无依赖的品牌或配置请求。
   void infoStore.loadInfoConfig()
   void initAgentNavigation()
@@ -142,15 +123,17 @@ let threadStatusSyncTimer = null
 const startThreadStatusSync = () => {
   if (threadStatusSyncTimer) return
   threadStatusSyncTimer = setInterval(() => {
-    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
-    void discoverDeployment()
-    if (sessionsVisible.value) void chatThreadsStore.syncThreadStatuses()
+    if (
+      !sessionsVisible.value ||
+      (typeof document !== 'undefined' && document.visibilityState !== 'visible')
+    ) {
+      return
+    }
+    void chatThreadsStore.syncThreadStatuses()
   }, THREAD_STATUS_SYNC_INTERVAL_MS)
 }
 
 onUnmounted(() => {
-  discoveryRequest = null
-  if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', handleDiscoveryVisibility)
   window.removeEventListener('keydown', handleGlobalKeydown)
   if (threadStatusSyncTimer) {
     clearInterval(threadStatusSyncTimer)
@@ -181,8 +164,8 @@ const mainList = computed(() => {
   items.push({
     name: '智能体',
     path: '/agent-manage',
-    icon: AgentNavIcon,
-    activeIcon: AgentNavIcon
+    icon: Box,
+    activeIcon: Box
   })
 
   items.push({
@@ -200,15 +183,14 @@ const mainList = computed(() => {
     activeIcon: LibraryBig
   })
 
-  if (userStore.isAdmin) {
+  if (userStore.isSuperAdmin) {
     items.push({
-      name: '系统管理',
-      path: '/system-manage',
-      icon: UserRoundCog,
-      activeIcon: UserRoundCog
+      name: '数据总览',
+      path: '/dashboard',
+      icon: BarChart3,
+      activeIcon: BarChart3
     })
   }
-
 
   return items
 })
@@ -255,8 +237,9 @@ watch(
   () => [route.path, route.params.thread_id],
   () => {
     if (!isAgentView.value) return
+    if (threadCreationInFlight.value) return
     const threadId = typeof route.params.thread_id === 'string' ? route.params.thread_id : null
-    lastThreadId.value = threadId
+    chatThreadsStore.setCurrentThreadId(threadId)
   },
   { immediate: true }
 )
@@ -403,7 +386,6 @@ provide('settingsModal', {
       </div>
     </div>
     <main id="app-router-view">
-      <SessionNavigation v-if="sidebarCollapsed" panel :active="isAgentView" />
       <router-view v-slot="{ Component, route }">
         <keep-alive>
           <component

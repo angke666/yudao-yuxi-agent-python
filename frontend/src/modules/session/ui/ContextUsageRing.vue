@@ -4,10 +4,7 @@
       type="button"
       class="context-usage-ring-btn"
       :class="[toneClass, { disabled }]"
-      ref="trigger"
       :disabled="disabled"
-      :aria-controls="panelId"
-      :aria-expanded="expanded"
       aria-label="上下文使用情况"
       @click="handleClick"
     >
@@ -32,7 +29,7 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import {
   calculateContextRatio,
   formatContextUsageTooltip,
@@ -40,8 +37,6 @@ import {
 } from '@/modules/session/model/contextUsage'
 
 const props = defineProps({
-  panelId: String,
-  expanded: { type: Boolean, default: undefined },
   usedTokens: {
     type: Number,
     default: 0
@@ -65,8 +60,6 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['click'])
-const trigger = ref(null)
-defineExpose({ trigger })
 
 const circumference = 2 * Math.PI * 6 // ~37.6991
 

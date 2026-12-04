@@ -1,11 +1,11 @@
 <template>
   <div class="mcp-cards-page extension-page-root">
-    <PageShoulder search-placeholder="搜索连接器..." v-model:search="searchQuery">
+    <PageShoulder search-placeholder="搜索 MCP..." v-model:search="searchQuery">
       <template #actions>
-        <a-tooltip title="刷新连接器" placement="bottom">
+        <a-tooltip title="刷新 MCP" placement="bottom">
           <a-button
             class="yuxi-refresh-button lucide-icon-btn"
-            aria-label="刷新连接器"
+            aria-label="刷新 MCP"
             :disabled="loading"
             @click="fetchServers"
           >
@@ -18,27 +18,18 @@
         </a-tooltip>
         <a-button v-if="userStore.isSuperAdmin" type="primary" @click="handleMcpAdd" class="lucide-icon-btn">
           <Plus :size="14" />
-          <span>新增连接器</span>
+          <span>新增服务</span>
         </a-button>
       </template>
     </PageShoulder>
 
-    <div v-if="loading" class="extension-card-grid-empty-state mcp-load-state" role="status">
-      <a-spin />
-      <p>正在加载连接器…</p>
-    </div>
-    <div v-else-if="loadError" class="extension-card-grid-empty-state mcp-load-state" role="alert">
-      <strong>连接器加载失败</strong>
-      <p>{{ loadError }}</p>
-      <a-button @click="fetchServers">重试</a-button>
-    </div>
     <div
-      v-else-if="visibleServerGroups.length === 0"
+      v-if="visibleServerGroups.length === 0"
       class="extension-card-grid-empty-state"
     >
       <a-empty
         :image="false"
-        :description="searchQuery ? '无匹配连接器' : '暂无连接器，点击上方按钮添加'"
+        :description="searchQuery ? '无匹配 MCP' : '暂无 MCP，点击上方按钮添加'"
       />
     </div>
 
@@ -63,7 +54,7 @@
                 class="mcp-enabled-action"
                 :class="{ enabled: !!server.enabled }"
                 :disabled="isActionLoading(server)"
-                :aria-label="server.enabled ? '停用连接器' : '启用连接器'"
+                :aria-label="server.enabled ? '停用服务' : '启用服务'"
                 @click.stop="handleSetServerEnabled(server, !server.enabled)"
               >
                 <Plus v-if="!server.enabled" :size="15" class="action-icon" />
@@ -125,7 +116,7 @@
         </div>
         <div v-if="previewServer.can_manage" class="mcp-basic-info-footer">
           <a-button @click="closeBasicInfo">关闭</a-button>
-          <a-button type="primary" @click="navigateToDetail(previewServer)">管理连接器</a-button>
+          <a-button type="primary" @click="navigateToDetail(previewServer)">管理 MCP</a-button>
         </div>
       </div>
     </a-modal>
@@ -162,7 +153,6 @@ const route = useRoute()
 const userStore = useUserStore()
 
 const loading = ref(false)
-const loadError = ref('')
 const servers = ref([])
 const searchQuery = ref('')
 const formModalVisible = ref(false)
@@ -227,7 +217,7 @@ const handleSetServerEnabled = async (server, enabled) => {
     actionLoadingSlug.value = server.slug
     const result = await mcpApi.updateMcpServerStatus(server.slug, enabled)
     if (result.success) {
-      message.success(enabled ? '服务已启用，请在智能体工具配置中绑定或通过插件按需加载' : '服务已停用')
+      message.success(enabled ? '服务已启用，请在智能体工具配置中绑定或通过 Skill 依赖激活' : '服务已停用')
       await refreshPreview()
     } else {
       message.error(result.message || '操作失败')
@@ -242,12 +232,12 @@ const handleSetServerEnabled = async (server, enabled) => {
 const fetchServers = async () => {
   try {
     loading.value = true
-    loadError.value = ''
     const result = await mcpApi.getMcpServers()
-    if (!result.success) throw new Error(result.message || '获取连接器列表失败')
-    servers.value = result.data || []
+    if (result.success) {
+      servers.value = result.data || []
+    }
   } catch (err) {
-    loadError.value = err.message || '获取连接器列表失败'
+    message.error(err.message || '获取 MCP 列表失败')
   } finally {
     loading.value = false
   }
@@ -264,11 +254,11 @@ onMounted(async () => {
     if (result) {
       try {
         await mcpApi.complete(String(result))
-        message.success('连接器账号已连接')
+        message.success('MCP 账号已连接')
       } catch (err) {
         message.error(err.message || '授权结果已失效，请重新连接')
       }
-    } else message.error('连接器授权未完成，请重新连接')
+    } else message.error('MCP 授权未完成，请重新连接')
   }
   await fetchServers()
 })
@@ -277,13 +267,6 @@ defineExpose({ fetchServers, loading })
 </script>
 
 <style lang="less" scoped>
-.mcp-load-state {
-  flex-direction: column;
-  gap: 12px;
-
-  p { margin: 0; }
-}
-
 .dark .mcp-cards-page :deep(.info-card) {
   --border-surface: transparent;
   --border-surface-hover: transparent;

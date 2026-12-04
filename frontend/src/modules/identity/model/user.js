@@ -57,7 +57,6 @@ export const useUserStore = defineStore('user', () => {
   }
 
   function logout() {
-    const previousToken = token.value
     // 清除状态
     token.value = ''
     userId.value = null
@@ -75,8 +74,8 @@ export const useUserStore = defineStore('user', () => {
     useProjectsStore().reset()
     useSessionFeedbackStore().reset()
 
-    // 另一个标签页可能已经写入替代会话。
-    if (localStorage.getItem('user_token') === previousToken) localStorage.removeItem('user_token')
+    // 只清除 token
+    localStorage.removeItem('user_token')
   }
 
   async function initialize(admin) {
@@ -104,6 +103,30 @@ export const useUserStore = defineStore('user', () => {
   function getAuthHeaders() {
     return {
       Authorization: `Bearer ${token.value}`
+    }
+  }
+
+  // 用户管理功能
+  async function getUsers({ pageSize = 100 } = {}) {
+    try {
+      const users = []
+      let skip = 0
+
+      while (true) {
+        const batch = await authApi.getUsers({ skip, limit: pageSize })
+        users.push(...batch)
+
+        if (batch.length < pageSize) {
+          break
+        }
+
+        skip += pageSize
+      }
+
+      return users
+    } catch (error) {
+      console.error('获取用户列表错误:', error)
+      throw error
     }
   }
 
@@ -146,10 +169,12 @@ export const useUserStore = defineStore('user', () => {
 
   // 上传头像
   async function uploadAvatar(file) {
-    const requestToken = token.value
     try {
       const data = await authApi.uploadAvatar(file)
-      if (token.value === requestToken) avatar.value = data.avatar_url
+
+      // 更新本地头像状态
+      avatar.value = data.avatar_url
+
       return data
     } catch (error) {
       console.error('头像上传错误:', error)
@@ -159,10 +184,8 @@ export const useUserStore = defineStore('user', () => {
 
   // 获取当前用户信息
   async function getCurrentUser() {
-    const requestToken = token.value
     try {
       const userData = await authApi.getCurrentUser()
-      if (token.value !== requestToken) return
 
       // 更新本地状态
       userId.value = userData.id
@@ -183,10 +206,10 @@ export const useUserStore = defineStore('user', () => {
 
   // 更新个人资料
   async function updateProfile(profileData) {
-    const requestToken = token.value
     try {
       const userData = await authApi.updateProfile(profileData)
-      if (token.value !== requestToken) return userData
+
+      // 更新本地状态
       if (typeof userData.username === 'string') {
         username.value = userData.username
       }
@@ -227,6 +250,7 @@ export const useUserStore = defineStore('user', () => {
     initialize,
     checkFirstRun,
     getAuthHeaders,
+    getUsers,
     createUser,
     updateUser,
     deleteUser,
@@ -246,6 +270,15 @@ configureApiAuth({
     if (userStore.isLoggedIn) userStore.logout()
   }
 })
+
+// 检查当前用户是否有管理员权限
+export const checkAdminPermission = () => {
+  const userStore = useUserStore()
+  if (!userStore.isAdmin) {
+    throw new Error('需要管理员权限')
+  }
+  return true
+}
 
 // 检查当前用户是否有超级管理员权限
 export const checkSuperAdminPermission = () => {

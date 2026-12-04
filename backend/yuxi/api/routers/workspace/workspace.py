@@ -8,7 +8,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from yuxi.api.dependencies.auth import get_db, get_required_user, require_product_user
+from yuxi.api.dependencies.auth import get_db, get_required_user
 from yuxi.api.responses.files import render_file_result
 from yuxi.api.uploads import prepare_upload_files
 from yuxi.modules.identity.models import User
@@ -17,15 +17,12 @@ from yuxi.modules.workspace.services.files import (
     create_workspace_directory,
     delete_workspace_path,
     download_workspace_file,
-    list_recent_workspace_files,
     list_workspace_tree,
-    open_workspace_file,
     read_workspace_file_content,
     search_workspace_files,
     upload_workspace_files,
     write_workspace_file_content,
 )
-from yuxi.modules.workspace.services.quota import workspace_usage
 
 workspace = APIRouter(prefix="/workspace", tags=["workspace"])
 workspace_knowledge = APIRouter(prefix="/workspace", tags=["workspace"])
@@ -41,24 +38,22 @@ class UpdateWorkspaceFileContentRequest(BaseModel):
     content: str
 
 
-@workspace.get("/usage")
-async def get_workspace_usage(current_user: User = Depends(get_required_user), db: AsyncSession = Depends(get_db)) -> dict:
-    """读取登录用户的软配额和最近一次用量。"""
-    return await workspace_usage(db, str(current_user.uid))
-
-
 @workspace.get("/tree", response_model=dict)
 async def get_workspace_tree(
     path: str = Query("/", description="工作区目录路径"),
     recursive: bool = Query(False, description="是否递归返回子目录文件"),
     files_only: bool = Query(False, description="是否仅返回文件"),
+    include_unbound_project_dirs: bool = Query(False, description="Project 选目录时展示未绑定目录"),
     current_user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
 ):
     return await list_workspace_tree(
         path=path,
         recursive=recursive,
         files_only=files_only,
+        include_unbound_project_dirs=include_unbound_project_dirs,
         current_user=current_user,
+        db=db,
     )
 
 
@@ -68,25 +63,6 @@ async def search_workspace_files_route(
     current_user: User = Depends(get_required_user),
 ):
     return await search_workspace_files(query=query, current_user=current_user)
-
-
-@workspace.get("/recent-files", response_model=dict)
-async def get_recent_workspace_files(
-    current_user: User = Depends(require_product_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """返回用户最近打开的个人文件。"""
-    return await list_recent_workspace_files(current_user=current_user, db=db)
-
-
-@workspace.post("/open-file")
-async def open_workspace_file_route(
-    path: str = Query(..., description="工作区文件路径"),
-    current_user: User = Depends(require_product_user),
-    db: AsyncSession = Depends(get_db),
-):
-    """主动打开文件并返回原有预览格式。"""
-    return render_file_result(await open_workspace_file(path=path, current_user=current_user, db=db))
 
 
 @workspace.get("/file")
@@ -107,12 +83,10 @@ async def get_workspace_knowledge_tree(
     files_only: bool = Query(False, description="是否仅返回文件"),
     current_user: User = Depends(get_required_user),
 ):
-    from yuxi.modules.knowledge.services import documents as knowledge_documents
-
     await _ensure_knowledge_read_access(current_user, kb_id)
     await _ensure_knowledge_supports_documents(kb_id)
     try:
-        data = await knowledge_documents.list_document_files(
+        data = await _get_knowledge_base().list_document_files(
             kb_id=kb_id,
             parent_id=parent_id,
             page=page,
@@ -145,7 +119,7 @@ async def get_workspace_knowledge_file(
     try:
         from yuxi.modules.knowledge.preview import read_knowledge_file_preview
 
-        return render_file_result(await read_knowledge_file_preview(kb_id=kb_id, file_id=file_id))
+        return _preview_response(await read_knowledge_file_preview(kb_id=kb_id, file_id=file_id))
     except ValueError as error:
         _raise_knowledge_read_error(error)
 
@@ -157,12 +131,9 @@ async def download_workspace_knowledge_file(
     variant: str = Query("original", description="下载模式：original 或 parsed"),
     current_user: User = Depends(get_required_user),
 ):
-    from yuxi.modules.knowledge.services import documents as knowledge_documents
-
     await _ensure_knowledge_read_access(current_user, kb_id)
     try:
-        await knowledge_documents.require_document_support(kb_id, "download")
-        data = await knowledge_documents.get_file_download(kb_id=kb_id, file_id=file_id, variant=variant)
+        data = await _get_knowledge_base().get_file_download(kb_id=kb_id, file_id=file_id, variant=variant)
     except ValueError as error:
         _raise_knowledge_read_error(error)
 
@@ -212,7 +183,6 @@ async def upload_workspace_files_route(
     relative_paths: list[str] | None = Form(None, description="与 files 顺序对齐的相对路径"),
     files: list[UploadFile] = File(..., description="上传文件列表"),
     current_user: User = Depends(get_required_user),
-    db: AsyncSession = Depends(get_db),
 ):
     try:
         inputs = await prepare_upload_files(
@@ -227,7 +197,6 @@ async def upload_workspace_files_route(
         files=inputs,
         relative_paths=relative_paths,
         current_user=current_user,
-        db=db,
     )
 
 
@@ -239,10 +208,16 @@ async def download_workspace(
     return render_file_result(await download_workspace_file(path=path, current_user=current_user))
 
 
-async def _ensure_knowledge_read_access(current_user: User, kb_id: str) -> None:
-    from yuxi.modules.knowledge.services import access as knowledge_access
+def _get_knowledge_base():
+    """仅在已注册的知识库工作区路由被调用时加载重运行时。"""
 
-    allowed = await knowledge_access.check_accessible(
+    from yuxi.modules.knowledge.runtime import knowledge_base
+
+    return knowledge_base
+
+
+async def _ensure_knowledge_read_access(current_user: User, kb_id: str) -> None:
+    allowed = await _get_knowledge_base().check_accessible(
         {
             "uid": current_user.uid,
             "role": current_user.role,
@@ -255,9 +230,7 @@ async def _ensure_knowledge_read_access(current_user: User, kb_id: str) -> None:
 
 
 async def _ensure_knowledge_supports_documents(kb_id: str) -> None:
-    from yuxi.modules.knowledge.services import documents as knowledge_documents
-
-    kb_info, supports_documents = await knowledge_documents.get_knowledge_base_document_support(kb_id)
+    kb_info, supports_documents = await _get_knowledge_base().get_knowledge_base_document_support(kb_id)
     if not kb_info:
         raise HTTPException(status_code=404, detail=f"知识库 {kb_id} 不存在")
     if not supports_documents:
@@ -295,3 +268,23 @@ def _workspace_knowledge_entry(kb_id: str, item: dict) -> dict:
         "has_original_file": bool(item.get("has_original_file")),
         "has_parsed_markdown": bool(item.get("has_parsed_markdown")),
     }
+
+
+def _binary_preview_response(data: dict) -> StreamingResponse:
+    filename = data.get("filename") or "preview"
+    preview_type = data.get("preview_type") or "unsupported"
+    return StreamingResponse(
+        io.BytesIO(data.get("content") or b""),
+        media_type=data.get("media_type") or "application/octet-stream",
+        headers={
+            "Content-Disposition": f"inline; filename*=UTF-8''{quote(filename)}",
+            "X-Yuxi-Preview-Type": preview_type,
+            "X-Yuxi-Preview-Filename": quote(filename),
+        },
+    )
+
+
+def _preview_response(data):
+    if isinstance(data, dict) and data.get("binary"):
+        return _binary_preview_response(data)
+    return data

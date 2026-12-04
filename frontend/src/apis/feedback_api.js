@@ -10,6 +10,5 @@ export const feedbackApi = {
     return apiSuperAdminGet(`/api/system/agent-feedback?${params}`)
   },
   getTurnLangfuse: (feedbackId) =>
-    apiSuperAdminGet(`/api/system/agent-feedback/${encodeURIComponent(feedbackId)}/langfuse`),
-  listAgents: () => apiSuperAdminGet('/api/system/agent-feedback/agents'),
+    apiSuperAdminGet(`/api/system/agent-feedback/${encodeURIComponent(feedbackId)}/langfuse`)
 }

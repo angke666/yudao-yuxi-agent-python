@@ -12,6 +12,8 @@ from yuxi.modules.extensions.skills.projection import get_user_skills_root_dir
 from yuxi.modules.workspace.errors import FileTransferLimitError
 from yuxi.modules.workspace import runtime_files
 from yuxi.modules.workspace.runtime_paths import workspace_scope_from_runtime_path
+from yuxi.modules.workspace.services.bindings import AuthorizedWorkdir
+from yuxi.modules.workspace.workdir import Workdir
 from yuxi.shared.errors import ContentTooLargeError, DomainError, InvalidOperationError, PermissionDeniedError, ResourceNotFoundError
 
 
@@ -76,18 +78,20 @@ def live_files(monkeypatch, tmp_path):
     backend.skill_root.mkdir(parents=True)
     (backend.skill_root / "SKILL.md").write_bytes(b"projected skill")
     monkeypatch.setattr(runtime_files, "Workspace", lambda _uid: backend)
-    thread = object()
+    binding = AuthorizedWorkdir(
+        session_record_id=1,
+        thread_id="thread-1",
+        uid="user-1",
+        workdir=Workdir("projects/11111111-1111-4111-8111-111111111111", backend),
+        project_id="11111111-1111-4111-8111-111111111111",
+        directory_mode="managed",
+    )
 
-    async def load_thread(*, db, scope, thread_id):
-        assert (scope.uid, scope.app_id, thread_id) == ("user-1", None, "thread-1")
-        return thread
+    async def resolve(**kwargs):
+        assert kwargs["uid"] == "user-1"
+        return binding
 
-    async def workdir_path(*, db, agent_session, uid):
-        assert agent_session is thread and uid == "user-1"
-        return "projects/11111111-1111-4111-8111-111111111111"
-
-    monkeypatch.setattr(svc, "require_thread", load_thread)
-    monkeypatch.setattr(svc, "resolve_session_workdir_path", workdir_path)
+    monkeypatch.setattr(svc, "resolve_authorized_workdir", resolve)
     monkeypatch.setattr(
         svc,
         "UserRepository",
@@ -113,16 +117,6 @@ async def _async_value(value):
     return value
 
 
-async def _send_file_response(response):
-    """执行实际文件响应并让它释放临时文件。"""
-
-    async def noop(*_args):
-        """丢弃已从文件发送的 ASGI 消息。"""
-        pass
-
-    await response({"type": "http", "method": "GET", "headers": []}, noop, noop)
-
-
 @pytest.mark.asyncio
 async def test_artifact_reads_workspace_and_authorized_skill_projection(live_files):
     """Workspace 与 Skills 展示使用用户挂载中的真实字节。"""
@@ -134,7 +128,7 @@ async def test_artifact_reads_workspace_and_authorized_skill_projection(live_fil
         response = await svc.resolve_thread_artifact_view(thread_id="thread-1", current_uid="user-1", db=object(), path=path)
         assert Path(response.path).read_bytes() == live_files.expected_bytes(path)
         response = render_file_result(response)
-        await _send_file_response(response)
+        await response.background()
 
 
 @pytest.mark.asyncio
@@ -149,7 +143,7 @@ async def test_artifact_response_uses_audio_signature_with_wrong_extension(live_
         assert Path(prepared.path).read_bytes() == content
         assert response.headers["content-type"] == "audio/wav"
     finally:
-        await _send_file_response(response)
+        await response.background()
     assert not Path(prepared.path).exists()
 
 
@@ -248,6 +242,32 @@ async def test_save_artifact_copies_skill_projection_bytes(live_files):
 
 
 @pytest.mark.asyncio
+async def test_artifact_preview_converts_office_file(live_files, monkeypatch):
+    path = "/home/user/workspace/projects/11111111-1111-4111-8111-111111111111/report.docx"
+    live_files.add_runtime_file(path, b"docx bytes")
+    captured = {}
+
+    async def convert_office_to_pdf(filename, raw_content):
+        captured.update(filename=filename, raw_content=raw_content)
+        return b"%PDF-1.4 preview"
+
+    monkeypatch.setattr(svc, "is_office_pdf_convertible", lambda _path: True)
+    monkeypatch.setattr(svc, "convert_office_to_pdf", convert_office_to_pdf)
+
+    response = await svc.resolve_thread_artifact_view(
+        thread_id="thread-1",
+        current_uid="user-1",
+        db=object(),
+        path=path,
+        preview=True,
+    )
+
+    assert response.preview_type == "pdf"
+    assert response.content == b"%PDF-1.4 preview"
+    assert captured == {"filename": "report.docx", "raw_content": b"docx bytes"}
+
+
+@pytest.mark.asyncio
 async def test_artifact_preview_reports_oversized_file_without_rendering(live_files, monkeypatch):
     path = "/home/user/workspace/projects/11111111-1111-4111-8111-111111111111/report.docx"
 
@@ -287,7 +307,7 @@ async def test_artifact_download_encodes_untrusted_posix_filename(live_files, fi
     assert disposition.startswith("attachment;")
     assert "\r" not in disposition and "\n" not in disposition
     assert file_name not in disposition
-    await _send_file_response(response)
+    await response.background()
 
 
 @pytest.mark.asyncio

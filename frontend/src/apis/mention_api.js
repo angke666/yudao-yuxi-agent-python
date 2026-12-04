@@ -1,8 +1,5 @@
 import { apiGet } from './base'
 
-export const getSessionMentionResources = (threadId, signal) =>
-  apiGet(`/api/mention/resources?${new URLSearchParams({ thread_id: threadId })}`, { signal })
-
 export const searchMentionSessions = (query, signal) =>
   apiGet(`/api/mention/sessions?${new URLSearchParams({ query })}`, { signal })
 

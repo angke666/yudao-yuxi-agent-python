@@ -134,7 +134,7 @@ function publicErrorMessage(url, status, headers, requiresAuth) {
  * @param {string} url - API端点
  * @param {Object} options - 请求选项
  * @param {boolean} requiresAuth - 是否需要认证头
- * @param {string} responseType - 响应类型: 'json' | 'text' | 'blob' | 'response'
+ * @param {string} responseType - 响应类型: 'json' | 'text' | 'blob'
  * @returns {Promise} - 请求结果
  */
 export async function apiRequest(url, options = {}, requiresAuth = true, responseType = 'json') {
@@ -149,22 +149,17 @@ export async function apiRequest(url, options = {}, requiresAuth = true, respons
       }
     }
 
-    // 401 只对发出请求时的凭据生效。
-    const requestToken = requiresAuth ? getApiToken() : ''
+    // 如果需要认证，添加认证头
     if (requiresAuth) {
-      if (!requestToken) {
+      if (!getApiToken()) {
         throw new Error('用户未登录')
       }
 
-      Object.assign(requestOptions.headers, getApiAuthHeaders(requestToken))
+      Object.assign(requestOptions.headers, getApiAuthHeaders())
     }
 
     // 发送请求
     const response = await fetch(url, requestOptions)
-    if (responseType === 'response' && response.status === 304 &&
-      requestOptions.method === 'GET' && requestOptions.headers['If-None-Match']) {
-      return response
-    }
 
     // 处理API返回的错误
     if (!response.ok) {
@@ -199,14 +194,23 @@ export async function apiRequest(url, options = {}, requiresAuth = true, respons
         headers: error.headers
       }
 
-      if (response.status === 401 && requiresAuth && getApiToken() === requestToken) {
+      if (response.status === 401 && requiresAuth) {
+        // 如果是认证失败，可能需要重新登录
         message.error('登录已过期，请重新登录')
+
+        // 将会话清理交还给 identity Store
         handleApiUnauthorized()
 
-        // 先显示提示，期间如果用户已登录，保留当前页面。
+        // 使用setTimeout确保消息显示后再跳转
         setTimeout(() => {
-          if (!getApiToken() && window.location.pathname !== '/login') window.location.href = '/login'
+          window.location.href = '/login'
         }, 1500)
+
+        throw error
+      } else if (response.status === 403) {
+        throw error
+      } else if (response.status === 500) {
+        throw error
       }
 
       throw error
@@ -244,7 +248,7 @@ export async function apiRequest(url, options = {}, requiresAuth = true, respons
  * @param {string} url - API端点
  * @param {Object} options - 请求选项
  * @param {boolean} requiresAuth - 是否需要认证
- * @param {string} responseType - 响应类型: 'json' | 'text' | 'blob' | 'response'
+ * @param {string} responseType - 响应类型: 'json' | 'text' | 'blob'
  * @returns {Promise} - 请求结果
  */
 export function apiGet(url, options = {}, requiresAuth = true, responseType = 'json') {

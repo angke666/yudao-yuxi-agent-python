@@ -146,11 +146,11 @@ async (page) => {
   await page.locator('.agent-view').screenshot({ path: '/tmp/yuxi-cooperation-events-light.png', animations: 'disabled' })
   await page.evaluate(async () => { const { useThemeStore } = await import('/src/shared/model/theme.js'); useThemeStore().setTheme(true) })
   await page.locator('.agent-view').screenshot({ path: '/tmp/yuxi-cooperation-events-dark.png', animations: 'disabled' })
-  for (const width of [1440, 1024]) {
+  for (const width of [1024, 768]) {
     await page.setViewportSize({ width, height: 1000 })
     check(await page.locator('.cooperation-event-row:visible').evaluateAll(rows => rows.every(row => row.getBoundingClientRect().right <= innerWidth + 1)), `事件行在 ${width}px 溢出`)
   }
-  await page.locator('.agent-view').screenshot({ path: '/tmp/yuxi-cooperation-events-1024.png', animations: 'disabled' })
+  await page.locator('.agent-view').screenshot({ path: '/tmp/yuxi-cooperation-events-768.png', animations: 'disabled' })
   edgeCase = true
   names['event-fx'] = '汇率研究与多市场风险核验的长标题会话名称用于检查省略和换行'
   await page.reload()
@@ -158,11 +158,11 @@ async (page) => {
   await expand()
   await create.getByRole('button', { name: 'quicksort', exact: true }).waitFor()
   check(!await page.locator('.cooperation-event').getByText('普通文件中的同名字段', { exact: true }).count(), '普通工具结果覆盖了协作身份')
-  await page.locator('.cooperation-event').getByText('操作失败', { exact: true }).waitFor()
+  await page.locator('.event-error').getByText('操作失败', { exact: true }).waitFor()
   check(!await page.getByText('会话已归档，请选择其他目标。', { exact: true }).count(), '失败摘要泄露了原始错误正文')
   check(await page.locator('.cooperation-event-row:visible').evaluateAll(rows => rows.every(row => row.getBoundingClientRect().right <= innerWidth + 1)), '长标题或错误详情使事件行溢出')
   await page.locator('.agent-view').screenshot({ path: '/tmp/yuxi-cooperation-events-error.png', animations: 'disabled' })
   page.off('pageerror', onError)
   check(!errors.length, `页面异常：${errors.join('; ')}`)
-  return { groupedCreate: 3, groupedWait: 3, individualTargets: true, maximizedMemberSource: true, browserHistory: true, errorSummary: true, summaryOnlySessions: true, longName: true, thirdLevelSource: true, rootSource: true, crossRoot: true, widths: [1440, 1024], themes: ['light', 'dark'], evidence: 'real DOM with deterministic HTTP fixture' }
+  return { groupedCreate: 3, groupedWait: 3, individualTargets: true, maximizedMemberSource: true, browserHistory: true, errorSummary: true, summaryOnlySessions: true, longName: true, thirdLevelSource: true, rootSource: true, crossRoot: true, widths: [1440, 1024, 768], themes: ['light', 'dark'], evidence: 'real DOM with deterministic HTTP fixture' }
 }

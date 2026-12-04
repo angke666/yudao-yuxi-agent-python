@@ -1,68 +1,161 @@
 <script setup>
-import { computed, ref } from 'vue'
-import { Bot, CalendarClock } from '@lucide/vue'
+import { computed, ref, watch } from 'vue'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 
-import PageSidebar from '@/shared/ui/PageSidebar.vue'
-import SidebarPageLayout from '@/shared/ui/SidebarPageLayout.vue'
+import PageHeader from '@/shared/ui/PageHeader.vue'
 import AgentManagePanel from '@/modules/agents/ui/AgentManagePanel.vue'
+import ModelProviderManagePanel from '@/modules/settings/ui/ModelProviderManagePanel.vue'
+import ApiIntegrationPanel from '@/modules/settings/ui/ApiIntegrationPanel.vue'
 import ScheduledAgentsView from '@/modules/agents/ui/ScheduledAgents.vue'
+import { useUserStore } from '@/modules/identity/model/user'
 
 const route = useRoute()
 const router = useRouter()
+const userStore = useUserStore()
 
-const schedulePanelRef = ref(null)
+const activeTab = ref('agents')
 const agentPanelRef = ref(null)
+const providerPanelRef = ref(null)
+const apiIntegrationPanelRef = ref(null)
+const schedulePanelRef = ref(null)
 
-const views = {
-  agents: { label: '智能体', icon: Bot },
-  schedules: { label: '定时任务', icon: CalendarClock }
-}
-const normalizeTab = (tab) => tab === 'schedules' ? 'schedules' : 'agents'
-const activeTab = computed(() => normalizeTab(route.query.tab))
-
-/** 在视图或直达对象变化前处理当前编辑草稿。 */
-onBeforeRouteUpdate((to) => {
-  const nextTab = normalizeTab(to.query.tab)
-  if (activeTab.value === 'schedules') {
-    return nextTab === 'schedules' || (schedulePanelRef.value?.beforeLeave?.() ?? true)
-  }
-  if (nextTab !== 'agents' || to.query.agent !== route.query.agent) {
-    return agentPanelRef.value?.beforeLeave?.() ?? true
-  }
-  return true
+const modelManageTabs = computed(() => {
+  const tabs = [{ key: 'agents', label: '智能体' }]
+  if (userStore.isAdmin) tabs.push({ key: 'providers', label: '模型供应商' })
+  tabs.push({ key: 'schedules', label: '定时任务' })
+  if (userStore.isSuperAdmin) tabs.push({ key: 'integration', label: 'API 集成' })
+  return tabs
 })
 
-/** 保留当前查询参数，由路由守卫决定是否接受切换。 */
-async function requestTabChange(nextTab) {
+const activePanel = computed(() => {
+  if (activeTab.value === 'schedules') return schedulePanelRef.value
+  if (activeTab.value === 'integration') return apiIntegrationPanelRef.value
+  if (activeTab.value === 'providers') return providerPanelRef.value
+  return agentPanelRef.value
+})
+
+const activeLoading = computed(
+  () => activePanel.value?.loading || activePanel.value?.saving || false
+)
+const activeStats = computed(() => activePanel.value?.stats || {})
+
+const normalizeTab = (tab) => {
+  if (tab === 'providers' && userStore.isAdmin) return 'providers'
+  if (tab === 'integration' && userStore.isSuperAdmin) return 'integration'
+  if (tab === 'schedules') return 'schedules'
+  return 'agents'
+}
+
+watch(
+  () => [route.query.tab, userStore.isAdmin, userStore.isSuperAdmin],
+  ([tab]) => {
+    const nextTab = normalizeTab(tab)
+    if (activeTab.value !== nextTab) activeTab.value = nextTab
+  },
+  { immediate: true }
+)
+
+function canChangeTab(nextTab) {
+  if (activeTab.value !== 'schedules' || nextTab === 'schedules') return true
+  return schedulePanelRef.value?.beforeLeave?.() ?? true
+}
+
+async function requestTabChange(item) {
+  const nextTab = normalizeTab(item.key)
   if (nextTab === activeTab.value) return
   await router.replace({ query: { ...route.query, tab: nextTab } })
 }
+
+onBeforeRouteUpdate((to) => canChangeTab(normalizeTab(to.query.tab)))
 </script>
 
 <template>
-  <SidebarPageLayout>
-    <template #sidebar>
-      <PageSidebar title="智能体管理" nav-label="智能体管理视图切换">
-        <button
-          v-for="(view, key) in views"
-          :key="key"
-          class="page-sidebar-item"
-          type="button"
-          :aria-current="activeTab === key ? 'page' : null"
-          @click="requestTabChange(key)"
-        >
-          <component :is="view.icon" :size="16" aria-hidden="true" />
-          {{ view.label }}
-        </button>
-      </PageSidebar>
-    </template>
+  <div class="agent-manage-view">
+    <PageHeader
+      :active-key="activeTab"
+      title="智能体管理"
+      :tabs="modelManageTabs"
+      :loading="activeLoading"
+      :show-border="true"
+      aria-label="智能体管理视图切换"
+      @change="requestTabChange"
+    >
+      <template #info>
+        <div v-if="activeTab === 'agents'" class="summary-strip">
+          <span>{{ activeStats.total || 0 }} 个智能体</span>
+          <span>{{ activeStats.manageable || 0 }} 个可编辑</span>
+          <span v-if="!activeStats.manageable">可新建私有智能体</span>
+        </div>
+        <div v-else-if="activeTab === 'providers'" class="summary-strip">
+          <span>{{ activeStats.enabled || 0 }} 个启用</span>
+          <span v-if="activeStats.warning > 0" class="warning-count">
+            {{ activeStats.warning }} 个凭证缺失
+          </span>
+          <span>{{ activeStats.models || 0 }} 个模型</span>
+        </div>
+      </template>
+    </PageHeader>
 
-    <AgentManagePanel
-      v-show="activeTab === 'agents'"
-      ref="agentPanelRef"
-      :focus-agent="activeTab === 'agents' ? String(route.query.agent || '') : ''"
-    />
-    <ScheduledAgentsView v-if="activeTab === 'schedules'" ref="schedulePanelRef" />
-  </SidebarPageLayout>
+    <div class="agent-manage-content">
+      <div v-show="activeTab === 'agents'" class="tab-panel">
+        <AgentManagePanel ref="agentPanelRef" :focus-agent="String(route.query.agent || '')" />
+      </div>
+      <div v-if="userStore.isAdmin && activeTab === 'providers'" class="tab-panel">
+        <ModelProviderManagePanel ref="providerPanelRef" />
+      </div>
+      <div v-if="userStore.isSuperAdmin && activeTab === 'integration'" class="tab-panel">
+        <ApiIntegrationPanel ref="apiIntegrationPanelRef" />
+      </div>
+      <div v-if="activeTab === 'schedules'" class="tab-panel schedule-tab-panel">
+        <ScheduledAgentsView ref="schedulePanelRef" />
+      </div>
+    </div>
+  </div>
 </template>
+
+<style lang="less" scoped>
+.agent-manage-view {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  background: var(--bg-page);
+  color: var(--gray-1000);
+}
+
+.agent-manage-content {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+
+  .tab-panel {
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .schedule-tab-panel {
+    overflow: hidden;
+  }
+}
+
+.summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+
+  span {
+    color: var(--gray-700);
+    font-size: 12px;
+    line-height: 18px;
+    white-space: nowrap;
+  }
+
+  .warning-count {
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: var(--color-warning-50);
+    color: var(--color-warning-700);
+  }
+}
+</style>

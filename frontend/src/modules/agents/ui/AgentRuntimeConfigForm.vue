@@ -2,13 +2,17 @@
   <div class="agent-runtime-config-form">
     <div class="runtime-config-content">
       <div class="agent-info">
+        <div class="config-segment" v-if="props.showSegmented && !isEmptyConfig">
+          <a-segmented v-model:value="currentSegment" :options="segmentOptions" block />
+        </div>
+
         <div
           v-if="configurableItems"
           class="config-form-content"
           :class="{ 'is-readonly': isReadOnlyConfig }"
         >
           <!-- 配置表单 -->
-          <a-form :name="formName" :model="agentConfig" layout="vertical" class="config-form">
+          <a-form :model="agentConfig" layout="vertical" class="config-form">
             <a-alert
               v-if="isEmptyConfig"
               type="warning"
@@ -16,46 +20,13 @@
               show-icon
               class="config-alert"
             />
-            <a-empty v-else-if="!Object.keys(filteredConfigurableItems).length" description="暂无配置项" class="config-empty" />
+            <!-- 统一显示所有配置项 -->
+            <a-empty v-if="isCurrentSegmentEmpty" description="暂无配置项" class="config-empty" />
             <template v-for="(value, key) in filteredConfigurableItems" :key="key">
-              <a-form-item
-                :name="key"
-                class="config-item"
-                :class="{ 'resource-config-item': value?.type === 'list' }"
-              >
-                <div class="config-field-heading">
-                  <div class="config-field-title">
-                    <h3 v-if="value?.type === 'list'">{{ getConfigLabel(key, value) }}</h3>
-                    <label v-else :for="`${formName}_${key}`">{{ getConfigLabel(key, value) }}</label>
-                    <template v-if="value.description">
-                      <a-tooltip :title="value.description" :trigger="['hover', 'focus']">
-                        <button
-                          type="button"
-                          class="config-field-info"
-                          :aria-label="`${getConfigLabel(key, value)}说明`"
-                          :aria-describedby="`${formName}_${key}-description`"
-                        >
-                          <Info :size="14" aria-hidden="true" />
-                        </button>
-                      </a-tooltip>
-                      <span :id="`${formName}_${key}-description`" hidden>{{ value.description }}</span>
-                    </template>
-                  </div>
-                  <div v-if="value?.type === 'list' && !isReadOnlyConfig" class="resource-heading-actions">
-                    <a-button
-                      v-if="isResourceConfigKind(value.kind) && value.kind !== 'plugins'"
-                      type="text"
-                      size="small"
-                      class="inline-action-btn lucide-icon-btn"
-                      @click="navigateToConfigPage(value.kind)"
-                    >
-                      <Settings :size="14" aria-hidden="true" />
-                      配置
-                    </a-button>
-                    <slot name="resource-actions" :field="key" :kind="value.kind" />
-                  </div>
-                </div>
+              <a-form-item :label="getConfigLabel(key, value)" :name="key" class="config-item">
+                <p v-if="value.description" class="config-description">{{ value.description }}</p>
 
+                <!-- <div>{{ value }}</div> -->
                 <!-- 模型选择 -->
                 <div
                   v-if="value.kind === 'llm'"
@@ -153,16 +124,29 @@
                       >
                         选择全部
                       </a-button>
-                      <a-button
+                      <template
                         v-if="getSelectionOptions(key, value).length <= 5 && isResourceConfigKind(value.kind)"
-                        type="text"
-                        size="small"
-                        @click="refreshConfigOptions"
-                        class="inline-action-btn lucide-icon-btn"
                       >
-                        <RotateCw :size="14" aria-hidden="true" />
-                        刷新
-                      </a-button>
+                        <a-button
+                          type="text"
+                          size="small"
+                          @click="refreshConfigOptions(key, value.kind)"
+                          class="inline-action-btn lucide-icon-btn"
+                        >
+                          <RotateCw :size="14" aria-hidden="true" />
+                          刷新
+                        </a-button>
+                        <a-button
+                          type="text"
+                          size="small"
+                          @click="navigateToConfigPage(value.kind)"
+                          class="inline-action-btn lucide-icon-btn"
+                        >
+                          <Settings :size="14" aria-hidden="true" />
+                          配置
+                        </a-button>
+                      </template>
+                      <slot name="resource-actions" :field="key" :kind="value.kind" />
                       <a-button
                         v-if="getSelectionOptions(key, value).length > 5"
                         size="small"
@@ -261,14 +245,15 @@
                   class="config-input"
                 />
                 <div
-                  v-if="shouldShowKnowledgePluginWarning(key)"
+                  v-if="shouldShowKnowledgeSkillWarning(key)"
                   class="knowledge-skill-warning"
                   role="status"
                   aria-live="polite"
                 >
                   <AlertTriangle :size="14" />
                   <span>
-                    已选择知识库，请启用知识库插件，以使用检索、打开文档等工具。
+                    已启用知识库，但未选择 knowledge-base Skill。Agent
+                    可能无法调用知识库检索、打开文档等工具。
                   </span>
                 </div>
               </a-form-item>
@@ -298,17 +283,29 @@
               <Search :size="16" class="search-icon" />
             </template>
           </a-input>
-          <a-button
-            v-if="!isReadOnlyConfig && isResourceConfigKind(currentConfigKind)"
-            type="link"
-            size="small"
-            @click="refreshConfigOptions"
-            class="inline-action-btn lucide-icon-btn"
-            title="刷新列表"
-          >
-            <RotateCw :size="12" aria-hidden="true" />
-            刷新
-          </a-button>
+          <template v-if="!isReadOnlyConfig && isResourceConfigKind(currentConfigKind)">
+            <a-button
+              type="link"
+              size="small"
+              @click="refreshConfigOptions(currentConfigKey, currentConfigKind)"
+              class="inline-action-btn lucide-icon-btn"
+              title="刷新列表"
+            >
+              <RotateCw :size="12" />
+              刷新
+            </a-button>
+            <a-button
+              type="link"
+              size="small"
+              @click="navigateToConfigPage(currentConfigKind)"
+              class="inline-action-btn lucide-icon-btn"
+              title="跳转配置"
+            >
+              <Settings :size="12" />
+              配置
+            </a-button>
+            <slot name="resource-actions" :field="currentConfigKey" :kind="currentConfigKind" />
+          </template>
         </div>
 
         <div class="selection-list">
@@ -397,8 +394,8 @@
 </template>
 
 <script setup>
-import { ref, computed, useId } from 'vue'
-import { AlertTriangle, Check, Info, Plus, Search, RotateCw, RotateCcw, Settings, X } from '@lucide/vue'
+import { ref, computed } from 'vue'
+import { AlertTriangle, Check, Plus, Search, RotateCw, RotateCcw, Settings, X } from '@lucide/vue'
 import ModelSelectorComponent from '@/modules/agents/ui/ModelSelectorComponent.vue'
 import {
   getAgentConfigOptionDescription as getOptionDescription,
@@ -417,11 +414,18 @@ const props = defineProps({
   modelValue: { type: Object, required: true },
   configurableItems: { type: Object, required: true },
   readonly: { type: Boolean, default: false },
-  creatableResourceKinds: { type: Array, default: () => [] }
+  creatableResourceKinds: { type: Array, default: () => [] },
+  segment: {
+    type: String,
+    default: 'model'
+  },
+  showSegmented: {
+    type: Boolean,
+    default: true
+  }
 })
 
 const emit = defineEmits(['update:modelValue', 'refresh', 'manage-resource'])
-const formName = useId()
 const configurableItems = computed(() => props.configurableItems)
 /** 默认值只用于展示，未修改的配置不变成持久覆盖。 */
 const agentConfig = computed(() => {
@@ -443,10 +447,17 @@ const selectionSearchText = ref('')
 const systemPromptModalOpen = ref(false)
 const currentSystemPromptKey = ref(null)
 const systemPromptDraft = ref('')
-const RESOURCE_CONFIG_KINDS = new Set(['tools', 'knowledges', 'mcps', 'skills', 'plugins'])
+const currentSegment = ref('model')
+const segmentOptions = [
+  { label: '模型', value: 'model' },
+  { label: '工具', value: 'tools' },
+  { label: '其他', value: 'other' }
+]
+const activeSegment = computed(() => (props.showSegmented ? currentSegment.value : props.segment))
+const RESOURCE_CONFIG_KINDS = new Set(['tools', 'knowledges', 'mcps', 'skills'])
 /** 判断配置项是否属于可管理的资源分组。 */
 const isResourceConfigKind = (kind) => RESOURCE_CONFIG_KINDS.has(kind)
-const KNOWLEDGE_BASE_PLUGIN_ID = 'knowledge-base'
+const KNOWLEDGE_BASE_SKILL_SLUG = 'knowledge-base'
 
 /** 读取当前表单有效的资源候选项。 */
 const getSelectionOptions = (key, item) =>
@@ -456,6 +467,25 @@ const isEmptyConfig = computed(() => {
   return Object.keys(configurableItems.value).length === 0
 })
 
+const segmentConfigKeys = computed(() => {
+  const keys = Object.keys(configurableItems.value)
+  return {
+    all: keys,
+    model: keys.filter((key) => {
+      const meta = configurableItems.value[key]?.kind
+      return meta === 'llm' || meta === 'prompt'
+    }),
+    tools: keys.filter((key) => {
+      const meta = configurableItems.value[key]?.kind
+      return isResourceConfigKind(meta)
+    }),
+    other: keys.filter((key) => {
+      const meta = configurableItems.value[key]?.kind
+      return meta !== 'llm' && meta !== 'prompt' && !isResourceConfigKind(meta)
+    })
+  }
+})
+
 /** 空资源保留创建入口和已有不可见选择的清理入口。 */
 const hasSelectableOptions = (key, value) => {
   if (value?.type !== 'list') return true
@@ -463,8 +493,20 @@ const hasSelectableOptions = (key, value) => {
   return getSelectionOptions(key, value).length > 0 || getHiddenSelection(key).length > 0
 }
 
-const filteredConfigurableItems = computed(() =>
-  Object.fromEntries(Object.entries(configurableItems.value).filter(([key, value]) => hasSelectableOptions(key, value)))
+const filteredConfigurableItems = computed(() => {
+  if (isEmptyConfig.value) return {}
+  const keys = segmentConfigKeys.value[activeSegment.value] || []
+  const filtered = {}
+  keys.forEach((key) => {
+    const value = configurableItems.value[key]
+    if (!hasSelectableOptions(key, value)) return
+    filtered[key] = value
+  })
+  return filtered
+})
+
+const isCurrentSegmentEmpty = computed(
+  () => !isEmptyConfig.value && Object.keys(filteredConfigurableItems.value).length === 0
 )
 
 const refreshConfigOptions = () => {
@@ -481,13 +523,15 @@ const isResourceEnabled = (value) => {
   return isDefaultEnabledResourceValue(value)
 }
 
-const isKnowledgeBasePluginEnabled = computed(() => {
-  return agentConfig.value?.plugins?.includes(KNOWLEDGE_BASE_PLUGIN_ID) === true
+const isKnowledgeBaseSkillEnabled = computed(() => {
+  const skills = agentConfig.value?.skills
+  if (Array.isArray(skills)) return skills.includes(KNOWLEDGE_BASE_SKILL_SLUG)
+  return isDefaultEnabledResourceValue(skills)
 })
 
-const shouldShowKnowledgePluginWarning = (key) => {
+const shouldShowKnowledgeSkillWarning = (key) => {
   if (key !== 'knowledges') return false
-  return isResourceEnabled(agentConfig.value?.knowledges) && !isKnowledgeBasePluginEnabled.value
+  return isResourceEnabled(agentConfig.value?.knowledges) && !isKnowledgeBaseSkillEnabled.value
 }
 
 const currentConfigKind = computed(() => {
@@ -742,6 +786,13 @@ defineExpose({ closeSelectionModal })
       }
     }
 
+    .config-segment {
+      margin: 0 auto;
+      margin-bottom: 6px;
+      padding: 4px 0;
+      width: 80%;
+    }
+
     .config-form-content {
       margin-bottom: 20px;
 
@@ -779,8 +830,8 @@ defineExpose({ closeSelectionModal })
             }
 
             &.selected:hover {
-              border-color: var(--runtime-selection-border, var(--main-color));
-              background: var(--runtime-selection-bg, var(--main-10));
+              border-color: var(--main-color);
+              background: var(--main-10);
             }
           }
         }
@@ -793,6 +844,21 @@ defineExpose({ closeSelectionModal })
         }
 
         .config-item {
+          :deep(.ant-form-item-label > label) {
+            font-weight: 600;
+          }
+
+          :deep(label.form_item_model) {
+            font-weight: 600;
+          }
+
+          .config-description {
+            margin: 4px 0 8px 0;
+            font-size: 12px;
+            color: var(--gray-600);
+            line-height: 1.4;
+          }
+
           .model-selector {
             width: 100%;
           }
@@ -941,15 +1007,15 @@ defineExpose({ closeSelectionModal })
     }
 
     &.selected {
-      border-color: var(--runtime-selection-border, var(--main-color));
-      background: var(--runtime-selection-bg, var(--main-10));
+      border-color: var(--main-color);
+      background: var(--main-10);
 
       .option-indicator {
-        color: var(--runtime-selection-accent, var(--main-color));
+        color: var(--main-color);
       }
 
       .option-text {
-        color: var(--runtime-selection-text, var(--main-color));
+        color: var(--main-color);
         font-weight: 500;
       }
     }
@@ -1193,68 +1259,6 @@ defineExpose({ closeSelectionModal })
   }
 }
 
-.config-item.resource-config-item:not(:last-child) {
-  margin-bottom: 36px;
-}
-
-.config-field-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 12px;
-  margin-bottom: 8px;
-}
-
-.config-field-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  color: var(--gray-900);
-  font-size: 14px;
-  font-weight: 600;
-
-  h3 {
-    margin: 0;
-    font: inherit;
-  }
-}
-
-.config-field-info {
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--gray-600);
-  cursor: help;
-
-  &:hover,
-  &:focus-visible {
-    background: var(--gray-50);
-    color: var(--gray-900);
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--main-color);
-    outline-offset: 1px;
-  }
-}
-
-.resource-heading-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  min-width: 0;
-  margin-left: auto;
-}
-
 .selection-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -1327,13 +1331,6 @@ defineExpose({ closeSelectionModal })
 
 .selection-search .inline-action-btn, .selection-search :deep(.inline-action-btn) {
   font-size: 13px;
-}
-
-:global(:root.dark) .agent-runtime-config-form {
-  --runtime-selection-bg: color-mix(in srgb, var(--main-color) 12%, var(--gray-25));
-  --runtime-selection-border: var(--main-600);
-  --runtime-selection-accent: var(--main-700);
-  --runtime-selection-text: var(--gray-900);
 }
 
 @media (max-width: 600px) {

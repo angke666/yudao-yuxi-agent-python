@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import yuxi.modules.agents.services.scheduled_tasks as service
-from yuxi.modules.agents.services.scheduled_tasks import next_run_at, validate_schedule
+import yuxi.modules.schedules.service as service
+from yuxi.modules.schedules.service import next_run_at, validate_schedule
 from yuxi.shared.errors import DomainError, InvalidInputError, ResourceNotFoundError, StateConflictError
 
 
@@ -22,7 +22,7 @@ def test_next_run_at_uses_timezone_and_returns_utc_aware_datetime():
 )
 def test_validate_schedule_rejects_invalid_expression_or_timezone(expression, timezone):
     with pytest.raises(DomainError) as exc_info:
-        validate_schedule(expression, timezone, datetime.now(UTC))
+        validate_schedule(expression, timezone)
 
     assert isinstance(exc_info.value, InvalidInputError)
 
@@ -38,13 +38,12 @@ def test_next_run_at_preserves_input_offset_and_crosses_daylight_saving():
 
 
 def test_validate_schedule_accepts_five_field_cron_and_iana_timezone():
-    after = datetime(2026, 1, 1, tzinfo=UTC)
-    assert validate_schedule("*/15 * * * *", "UTC", after) == ("*/15 * * * *", "UTC", datetime(2026, 1, 1, 0, 15, tzinfo=UTC))
+    assert validate_schedule("*/15 * * * *", "UTC") == ("*/15 * * * *", "UTC")
 
 
 def test_validate_schedule_rejects_expression_without_future_occurrence():
     with pytest.raises(DomainError) as exc_info:
-        validate_schedule("0 0 31 2 *", "UTC", datetime.now(UTC))
+        validate_schedule("0 0 31 2 *", "UTC")
 
     assert isinstance(exc_info.value, InvalidInputError)
 
@@ -73,7 +72,7 @@ async def test_validate_agent_rejects_agent_outside_user_visibility(monkeypatch)
         def __init__(self, db):
             del db
 
-        async def get_visible_by_slug(self, *, slug, user, for_key_share):
+        async def get_visible_by_slug(self, *, slug, user):
             assert (slug, user.uid) == ("private-agent", "user-2")
             return None
 
@@ -86,15 +85,15 @@ async def test_validate_agent_rejects_agent_outside_user_visibility(monkeypatch)
 
 
 def test_scheduled_run_model_owns_execution_configuration_snapshot():
-    from yuxi.modules.agents.models.scheduled_tasks import ScheduledAgentRun
+    from yuxi.modules.schedules.models import ScheduledAgentRun
 
     assert {"project_id", "agent_slug", "session_title", "prompt", "tool_approval_mode", "model_spec"}.issubset(
         ScheduledAgentRun.__table__.c.keys()
     )
 
 
-def test_scheduled_run_model_allows_shared_thread_and_preserves_history():
-    from yuxi.modules.agents.models.scheduled_tasks import ScheduledAgentJob, ScheduledAgentRun
+def test_scheduled_run_model_uses_unique_thread_per_execution_and_preserves_history():
+    from yuxi.modules.schedules.models import ScheduledAgentJob, ScheduledAgentRun
 
     project_fk = next(
         constraint
@@ -109,8 +108,7 @@ def test_scheduled_run_model_allows_shared_thread_and_preserves_history():
         for constraint in ScheduledAgentRun.__table__.constraints
         if constraint.__class__.__name__ == "UniqueConstraint"
     }
-    assert ("thread_id",) not in unique_columns
-    assert {("input_id",), ("job_id", "occurrence_key")} <= unique_columns
+    assert ("thread_id",) in unique_columns
 
 
 def test_execution_projection_reads_terminal_status_from_agent_run():
@@ -131,7 +129,7 @@ def test_execution_projection_reads_terminal_status_from_agent_run():
         finished_at=datetime(2026, 8, 27, 10, 0, tzinfo=UTC),
     )
 
-    result = service._execution_to_dict(scheduled_run, input_item, SimpleNamespace(status="failed", finished_at=run.finished_at), run)
+    result = service._execution_to_dict(scheduled_run, input_item, run)
 
     assert result == {
         "status": "failed",
@@ -149,7 +147,7 @@ def test_execution_projection_does_not_offer_session_before_input_exists():
         to_dict=lambda: {"status": "failed", "thread_id": "reserved-thread"},
     )
 
-    result = service._execution_to_dict(scheduled_run, None, None, None)
+    result = service._execution_to_dict(scheduled_run, None, None)
 
     assert result["session_available"] is False
 
@@ -159,13 +157,7 @@ async def test_enabling_paused_job_schedules_from_current_time(monkeypatch):
     now = datetime(2026, 8, 27, 10, 0, tzinfo=UTC)
     next_time = datetime(2026, 8, 28, 1, 0, tzinfo=UTC)
     job = SimpleNamespace(
-        project_id="project",
-        agent_slug="agent",
-        target="new",
-        reuse_thread_id=None,
         cron_expression="0 9 * * *",
-        run_at=None,
-        ended=False,
         timezone="Asia/Shanghai",
         enabled=False,
         next_run_at=datetime(2026, 8, 20, 1, 0, tzinfo=UTC),
@@ -174,12 +166,12 @@ async def test_enabling_paused_job_schedules_from_current_time(monkeypatch):
     )
 
     class Repository:
-        async def get_job(self, job_id, uid, *, lock, agent_session=None):
+        async def get_job(self, job_id, uid, *, lock):
             assert (job_id, uid, lock) == ("job-1", "user-1", True)
             return job
 
     class Db:
-        async def flush(self):
+        async def commit(self):
             return None
 
     monkeypatch.setattr(service, "ScheduledAgentRepository", lambda _db: Repository())
@@ -232,8 +224,8 @@ async def test_recovery_continues_after_one_dispatch_fails(monkeypatch):
         def __init__(self, db):
             del db
 
-        async def list_dispatching_runs(self, *, now, before, limit):
-            assert before < now
+        async def list_dispatching_runs(self, *, before, limit):
+            del before
             assert limit == 10
             return records
 
@@ -293,7 +285,6 @@ async def test_claim_disables_invalid_schedule_and_continues_to_next_job(monkeyp
     invalid = SimpleNamespace(
         id="job-invalid",
         cron_expression="0 9 * * *",
-        run_at=None,
         timezone="Mars/Olympus",
         next_run_at=datetime(2026, 8, 27, 1, 0, tzinfo=UTC),
         enabled=True,
@@ -302,7 +293,6 @@ async def test_claim_disables_invalid_schedule_and_continues_to_next_job(monkeyp
     valid = SimpleNamespace(
         id="job-valid",
         cron_expression="0 9 * * *",
-        run_at=None,
         timezone="UTC",
         next_run_at=datetime(2026, 8, 27, 9, 0, tzinfo=UTC),
         enabled=True,

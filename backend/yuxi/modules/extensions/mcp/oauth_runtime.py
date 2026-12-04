@@ -3,12 +3,12 @@
 import json
 
 import httpx
+from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from yuxi.infrastructure.postgres.manager import pg_manager
 from yuxi.modules.extensions.mcp.oauth_config import STATIC_AUTH_MODES, config_revision
 from yuxi.modules.extensions.mcp.oauth_service import MCPOAuthService
-from yuxi.modules.extensions.mcp.runtime import load_mcp_tools
-from yuxi.modules.extensions.mcp.transport_security import validate_mcp_url
+from yuxi.modules.extensions.mcp.runtime import to_camel_case
 from yuxi.shared.errors import StateConflictError
 
 
@@ -27,9 +27,8 @@ class PersonalMCPAuth(httpx.Auth):
 
     async def async_auth_flow(self, request):
         """实际工具调用再次检查开关，已断开的旧工具对象也无法使用。"""
-        validate_mcp_url(str(request.url))
         if self.origin is not None and (request.url.scheme, request.url.host, request.url.port) != self.origin:
-            raise StateConflictError("连接器请求来源与配置不一致")
+            raise StateConflictError("MCP 请求来源与配置不一致")
         tool_name = None
         if request.method == "POST" and request.content:
             payload = json.loads(request.content)
@@ -56,17 +55,24 @@ class PersonalMCPAuth(httpx.Auth):
                     await MCPOAuthService(db).reject_credentials(self.slug, self.uid, generation)
                 else:
                     await MCPOAuthService(db).reject_access_token(self.slug, self.uid, token)
-            raise StateConflictError("连接器拒绝了个人授权，请重新连接", code="mcp_reconnect_required")
+            raise StateConflictError("MCP 拒绝了个人授权，请重新连接", code="mcp_reconnect_required")
         if response.status_code == 403:
-            raise StateConflictError("连接器服务方权限不足，请检查个人账号权限", code="mcp_remote_forbidden")
+            raise StateConflictError("MCP 服务方权限不足，请检查个人账号权限", code="mcp_remote_forbidden")
 
 
-async def personal_mcp_tools(server, uid, *, management=False):
+async def personal_mcp_tools(server, uid, *, include_disabled=False, management=False):
     """个人工具绑定可信用户与配置修订，传给 adapter 的配置不含凭据。"""
     if not uid:
-        raise StateConflictError("连接器个人授权缺少运行用户身份")
+        raise StateConflictError("MCP 个人授权缺少运行用户身份")
     config = server.to_mcp_config()
+    config.pop("disabled_tools", None)
     config["auth"] = PersonalMCPAuth(
         server.slug, uid, config_revision(server), auth_mode=server.auth_mode, url=server.url, management=management
     )
-    return await load_mcp_tools(server.slug, config, redact_errors=False)
+    tools = await MultiServerMCPClient({server.slug: config}).get_tools()
+    for tool in tools:
+        if tool.metadata is None:
+            tool.metadata = {}
+        tool.metadata["id"] = f"mcp__{to_camel_case(server.slug)}__{to_camel_case(tool.name)}"
+        tool.handle_tool_error = True
+    return tools if include_disabled else [tool for tool in tools if tool.name not in (server.disabled_tools or [])]

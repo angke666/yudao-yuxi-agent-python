@@ -3,7 +3,7 @@
     <!-- 头部区域 -->
     <div class="settings-header">
       <div class="settings-header-copy">
-        <h2 class="settings-section-title">API Key 管理</h2>
+        <div class="settings-section-title">API Key 管理</div>
         <p class="settings-section-description">
           用于外部系统调用 Agent 对话或知识库查询接口。密钥仅显示一次，请妥善保管。
         </p>
@@ -12,8 +12,7 @@
         <a-button
           @click="handleRefresh"
           :loading="refreshing"
-          title="刷新 API Key 列表"
-          aria-label="刷新 API Key 列表"
+          title="刷新"
           class="yuxi-refresh-button lucide-icon-btn"
         >
           <template #icon><RefreshCw :size="16" :class="{ 'yuxi-rotate': refreshing }" /></template>

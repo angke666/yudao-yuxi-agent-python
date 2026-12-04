@@ -3,12 +3,12 @@
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from yuxi.modules.agents.repositories.scheduled_tasks import delete_user_schedules
 from yuxi.modules.identity.models import User
 from yuxi.modules.identity.repositories.departments import DepartmentRepository
 from yuxi.modules.identity.repositories.users import UserRepository
 from yuxi.modules.identity.security import AuthUtils
 from yuxi.modules.identity.services.usernames import generate_unique_uid, is_valid_phone_number, validate_username
+from yuxi.modules.schedules.repository import delete_user_schedules
 from yuxi.shared.errors import InvalidInputError, InvalidOperationError, PermissionDeniedError, ResourceNotFoundError, StateConflictError
 
 
@@ -47,26 +47,6 @@ async def update_profile(db: AsyncSession, *, current_user: User, username: str 
     except IntegrityError as exc:
         await db.rollback()
         raise InvalidOperationError("用户ID、用户名、手机号或部门与现有约束冲突") from exc
-    except BaseException:
-        await db.rollback()
-        raise
-
-
-async def change_password(db: AsyncSession, *, current_user: User, current_password: str, new_password: str) -> None:
-    """锁定当前本地账号，验证原密码后提交新密码。"""
-    try:
-        repository = UserRepository(db)
-        user = await repository.get_active_by_id(current_user.id, for_update=True)
-        if user is None or user.user_kind != "human":
-            raise PermissionDeniedError("仅有效本地账号可以修改密码", code="password_change_not_allowed")
-        if user.uid.startswith("oidc:"):
-            raise PermissionDeniedError("企业账号请在统一身份服务中修改密码", code="enterprise_password_managed")
-        if not AuthUtils.verify_password(user.password_hash, current_password):
-            raise InvalidInputError("原密码不正确", code="incorrect_current_password")
-
-        user.password_hash = AuthUtils.hash_password(new_password)
-        await repository.save(user)
-        await db.commit()
     except BaseException:
         await db.rollback()
         raise
@@ -292,34 +272,9 @@ async def list_users(db: AsyncSession, *, current_user: User, skip: int, limit: 
     return result
 
 
-async def list_access_options(
-    db: AsyncSession,
-    *,
-    skip: int,
-    limit: int,
-    search: str | None = None,
-    include_uids: list[str] | None = None,
-    roles: list[str] | None = None,
-) -> list[dict]:
-    """返回授权选择器使用的精简用户列表；支持服务端搜索、角色收窄与已选用户回填。
-
-    目录通道保持全量语义（不按调用者部门收缩）。``search`` 命中项 ∪ 已选 ``include_uids``；
-    已选用户不受候选角色限制；``limit=0`` 只回填已选，不读取候选页。
-    """
-    repository = UserRepository(db)
-    keyword = (search or "").strip()
-    selected = [str(uid).strip() for uid in (include_uids or []) if str(uid).strip()]
-    if limit == 0:
-        users_with_department = []
-    elif keyword or roles:
-        users_with_department = await repository.search_access_options(search=keyword or None, roles=roles, limit=limit)
-    else:
-        users_with_department = await repository.list_with_department(skip=skip, limit=limit)
-    present = {user.uid for user, _ in users_with_department}
-    missing = [uid for uid in selected if uid not in present]
-    if missing:
-        extra = await repository.search_access_options(include_uids=missing, limit=len(missing))
-        users_with_department = users_with_department + extra
+async def list_access_options(db: AsyncSession, *, skip: int, limit: int) -> list[dict]:
+    """返回授权选择器使用的精简用户列表。"""
+    users_with_department = await UserRepository(db).list_with_department(skip=skip, limit=limit)
     return [
         {
             "uid": user.uid,

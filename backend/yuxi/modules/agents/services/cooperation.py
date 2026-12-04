@@ -17,7 +17,7 @@ from yuxi.modules.agents.input_messages import build_chat_input_message
 from yuxi.modules.agents.models.runs import AgentRun
 from yuxi.modules.agents.models.sessions import Session
 from yuxi.modules.agents.models.turns import AgentTurn
-from yuxi.modules.agents.receipts import control_intent_hash, require_idempotency_key, require_receipt_replay, tool_idempotency_key
+from yuxi.modules.agents.receipts import control_intent_hash, require_idempotency_key, require_receipt_replay
 from yuxi.modules.agents.repositories.cooperation import CooperationRepository
 from yuxi.modules.agents.repositories.definitions import AgentRepository
 from yuxi.modules.agents.repositories.input import AgentInputRepository
@@ -33,13 +33,13 @@ from yuxi.modules.agents.services.inputs import accept_locked
 from yuxi.modules.agents.services.queue_control import pause_pending_queue
 from yuxi.modules.agents.services.run_creation import create_resume_run
 from yuxi.modules.agents.services.run_lifecycle import settle_waiting_cancel
-from yuxi.modules.agents.services.scheduler import deliver, dispatch_next_input
+from yuxi.modules.agents.services.scheduler import Dispatch, deliver, dispatch_next_input
 from yuxi.modules.agents.services.thread_access import require_thread
 from yuxi.modules.agents.services.turns import cancel_turn
 from yuxi.modules.identity.models import User
 from yuxi.modules.system.options import system_options
 from yuxi.modules.workspace.repositories.projects import ProjectRepository
-from yuxi.modules.workspace.services.bindings import ensure_session_workdir_available, session_workdir_is_available
+from yuxi.modules.workspace.services.bindings import resolve_session_workdir_binding
 from yuxi.shared.datetime import format_utc_datetime, utc_now
 from yuxi.shared.errors import InvalidOperationError, ResourceNotFoundError, StateConflictError
 
@@ -151,7 +151,7 @@ class SessionCooperationService:
         event = await self.repo.append(
             sender=caller,
             recipient=member,
-            key=tool_idempotency_key(f"message:{run.turn_id}:{call_id}"),
+            key=f"message:{run.turn_id}:{call_id}",
             kind="message",
             content=content,
             run_id=run.id,
@@ -233,7 +233,7 @@ class SessionCooperationService:
             raise ResourceNotFoundError("Turn 不存在")
         # 双向取消按相同 Run 顺序领取，避免各持来源 Run 后等待对方。
         run = await self._lock_source_run(target_turn.current_run_id)
-        key = tool_idempotency_key(f"cooperation:{run.turn_id}:{call_id}")
+        key = f"cooperation:{run.turn_id}:{call_id}"
         await self.repo.lock_tool_receipt(run, member, key)
         return await cancel_turn(
             db=self.db,
@@ -328,13 +328,12 @@ class SessionCooperationService:
 
         run = await self._lock_source_run()
 
-        key = tool_idempotency_key(f"cooperation:{run.turn_id}:{call_id}")
+        key = f"cooperation:{run.turn_id}:{call_id}"
         intent = str(uuid.uuid5(uuid.NAMESPACE_URL, description))
         existing = await self.repo.lock_tool_receipt(run, target, key)
         if existing is not None:
             require_receipt_replay(existing, "agent.session.input.message", intent)
             return await self._input_result(target, existing.input_id)
-        await ensure_session_workdir_available(agent_session=target, uid=run.uid, db=self.db)
         frozen = {"runtime": {"tool_call_id": call_id}}
         receipt = await accept_locked(
             db=self.db,
@@ -560,9 +559,10 @@ async def _recover_cooperation_wait(turn_id: str) -> None:
                     continue
                 value["wait_timed_out"] = True
             response[entry["interrupt_id"]] = value
-        if not response or not await session_workdir_is_available(agent_session=member, db=db):
+        if not response:
             return
         previous = await db.get(AgentRun, turn.current_run_id)
+        binding = await resolve_session_workdir_binding(agent_session=member, uid=member.uid, db=db)
         run = await create_resume_run(
             db=db,
             agent_session=member,
@@ -574,7 +574,7 @@ async def _recover_cooperation_wait(turn_id: str) -> None:
         )
         run_id = run.id
 
-    await deliver(run_id)
+    await deliver(Dispatch(run_id=run_id, binding=binding))
 
 
 async def control_tree(*, db, scope: ActorScope, thread_id: str, idempotency_key: str, stopped: bool) -> dict:
@@ -618,7 +618,6 @@ async def control_tree(*, db, scope: ActorScope, thread_id: str, idempotency_key
         return control_accepted(receipt)
     if not stopped:
         await _require_tree_resumable(db=db, member=member)
-        await ensure_session_workdir_available(agent_session=member, uid=scope.uid, db=db)
     await db.execute(
         insert(CooperationRuntime)
         .values(tree_root_thread_id=member.tree_root_thread_id, stopped=stopped)

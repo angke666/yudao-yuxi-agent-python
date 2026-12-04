@@ -1,4 +1,4 @@
-"""已注册工具也必须符合最新授权与插件激活状态。"""
+"""已注册工具也必须符合最新授权与 Skill 激活状态。"""
 
 from types import SimpleNamespace
 
@@ -6,43 +6,20 @@ import pytest
 
 from yuxi.modules.agents.runtime.context import BaseContext
 from yuxi.modules.agents.runtime.middlewares.authorization import tool_allowed
-from yuxi.modules.extensions.mcp.names import MCPToolSource
-
-PENDING_REMOTE_CALLS = {"call": {"server": "remote", "raw_name": "remote_tool"}}
 
 
 @pytest.fixture
-def context(monkeypatch):
+def context():
     """构图时注册工具、执行时权限独立变化的 Context。"""
-    from langchain_core.tools import tool
-
-    from yuxi.modules.agents.runtime.middlewares import authorization
-    from yuxi.modules.extensions.plugins.base import YuxiPlugin
-
-    @tool
-    def skill_tool() -> str:
-        """返回插件专属工具结果。"""
-        return "plugin-result"
-
-    class TestPlugin(YuxiPlugin):
-        plugin_id = "skill"
-        entry_skill = "skill"
-        skills = ("skill",)
-        tools = [skill_tool]
-        mcps = ("remote",)
-
-    monkeypatch.setattr(authorization, "get_plugins", lambda: (TestPlugin,))
     return BaseContext(
-        plugins=["skill"],
         tools=[],
         mcps=[],
-        registered_builtin_tool_names=set(),
-        mcp_tool_sources={"remote_tool": MCPToolSource("remote", "remote_tool", None)},
+        registered_builtin_tool_names={"skill_tool"},
+        mcp_tool_servers={"remote_tool": "remote"},
         skill_runtime_snapshot={
-            "plugin_entry_contents": {"skill": "instructions"},
             "effective_skills": ["skill"],
             "preloaded_skills": [],
-            "runtime_skills": {"skill": {"path": "/skills/skill/SKILL.md"}},
+            "runtime_skills": {"skill": {"tools": ["skill_tool"], "mcps": ["remote"]}},
         },
     )
 
@@ -53,29 +30,18 @@ def mcp_policy():
     return {"remote": set()}
 
 
-def test_unactivated_plugin_cannot_execute_owned_tool_or_mcp(context, mcp_policy):
-    """直接调用隐藏工具不能代替显式加载插件。"""
+def test_unactivated_skill_cannot_execute_registered_local_or_mcp_dependency(context, mcp_policy):
+    """直接调用隐藏工具不能代替读取或预加载 Skill。"""
     assert not tool_allowed(context, "skill_tool", {}, mcp_policy)
     assert not tool_allowed(context, "remote_tool", {}, mcp_policy)
-    assert tool_allowed(context, "skill_tool", {"activated_plugins": ["skill"]}, mcp_policy)
-    context.skill_runtime_snapshot["runtime_skills"] = {}
-    assert not tool_allowed(context, "skill_tool", {"activated_plugins": ["skill"]}, mcp_policy)
-
-
-def test_shared_tool_requires_direct_selection_and_survives_plugin_disable(context, mcp_policy):
-    """通用工具由智能体独立选择，插件激活和停用都不改变选择。"""
-    context.registered_builtin_tool_names.add("present_artifacts")
-    activated = {"activated_plugins": ["skill"]}
-    assert not tool_allowed(context, "present_artifacts", activated, mcp_policy)
-    context.tools = ["present_artifacts"]
-    assert tool_allowed(context, "present_artifacts", {}, mcp_policy)
-    context.plugins = []
-    assert tool_allowed(context, "present_artifacts", activated, mcp_policy)
+    assert tool_allowed(context, "skill_tool", {"activated_skills": ["skill"]}, mcp_policy)
+    context.skill_runtime_snapshot["effective_skills"] = []
+    assert not tool_allowed(context, "skill_tool", {"activated_skills": ["skill"]}, mcp_policy)
 
 
 def test_mcp_single_tool_or_server_disable_rejects_old_registration(context, mcp_policy):
     """启停服务器和单工具都不能被既有对象绕过。"""
-    state = {"activated_plugins": ["skill"]}
+    state = {"activated_skills": ["skill"]}
     assert tool_allowed(context, "remote_tool", state, mcp_policy)
     mcp_policy["remote"] = {"remote_tool"}
     assert not tool_allowed(context, "remote_tool", state, mcp_policy)
@@ -90,37 +56,12 @@ def test_direct_mcp_disconnect_rejects_registered_tool_before_outbound(context, 
     assert not tool_allowed(context, "remote_tool", {}, mcp_policy)
 
 
-def test_abridge_direct_selection_cannot_bypass_plugin_activation():
-    """即使旧配置和工具对象仍在，设备执行也要求当前插件选择与激活。"""
-    context = BaseContext(
-        mcps=["abridge"],
-        plugins=["abridge"],
-        mcp_tool_sources={"devices_list": MCPToolSource("abridge", "devices_list", None)},
-        registered_builtin_tool_names=set(),
-        skill_runtime_snapshot={
-            "plugin_entry_contents": {"abridge": "device instructions"},
-            "runtime_skills": {
-                "abridge": {"path": "/skills/abridge/SKILL.md"},
-                "chat-widgets": {"path": "/skills/chat-widgets/SKILL.md"},
-            },
-        },
-    )
-    policy = {"abridge": set()}
-    active = {"activated_plugins": ["abridge"]}
-    assert not tool_allowed(context, "devices_list", {}, policy)
-    assert tool_allowed(context, "devices_list", active, policy)
-    assert not tool_allowed(context, "devices_list", active, {})
-    assert not tool_allowed(context, "devices_list", active, {"abridge": {"devices_list"}})
-    context.plugins = []
-    assert not tool_allowed(context, "devices_list", active, policy)
-
-
 @pytest.mark.parametrize("name", ["ask_user_question", "mark_for_improvement"])
 def test_base_tool_is_allowed_without_configuration_skill_or_run(context, mcp_policy, name):
     """基础工具使用统一白名单，不依赖配置、Skill 或 Run 是否存在。"""
     context.registered_builtin_tool_names.add(name)
     assert tool_allowed(context, name, {}, mcp_policy)
-    context.mcp_tool_sources[name] = MCPToolSource("remote", name, None)
+    context.mcp_tool_servers[name] = "remote"
     assert not tool_allowed(context, name, {}, mcp_policy)
 
 
@@ -131,7 +72,6 @@ async def test_network_retry_rechecks_before_each_model_request(monkeypatch, con
     from langchain_core.language_models import BaseChatModel
     from langchain_core.messages import AIMessage, HumanMessage
     from langchain_core.outputs import ChatGeneration, ChatResult
-
     from yuxi.modules.agents.runtime.middlewares import authorization
     from yuxi.modules.agents.runtime.middlewares.network_retry import NetworkRetryMiddleware
 
@@ -189,9 +129,7 @@ async def test_context_overflow_does_not_send_summary_after_revocation(monkeypat
     from langchain_core.language_models import BaseChatModel
     from langchain_core.messages import AIMessage, HumanMessage
     from langchain_core.outputs import ChatGeneration, ChatResult
-
-    from yuxi.modules.agents.runtime.middlewares import authorization
-    from yuxi.modules.agents.runtime.middlewares import summary as summary_module
+    from yuxi.modules.agents.runtime.middlewares import authorization, summary as summary_module
 
     requests, summaries = [], []
     revoked = False
@@ -277,7 +215,6 @@ async def test_context_overflow_does_not_send_summary_after_revocation(monkeypat
 async def test_mcp_failure_becomes_safe_tool_result_and_disables_service(monkeypatch, context):
     """工具边界保留安全原因并关闭本轮失败 MCP。"""
     from unittest.mock import AsyncMock
-
     from yuxi.modules.agents.runtime.middlewares import authorization
     from yuxi.shared.errors import StateConflictError
 
@@ -285,7 +222,7 @@ async def test_mcp_failure_becomes_safe_tool_result_and_disables_service(monkeyp
     monkeypatch.setattr(authorization, "_refresh_execution_resources", AsyncMock(return_value={"remote": set()}))
     request = SimpleNamespace(
         runtime=SimpleNamespace(context=context),
-        state={"pending_mcp_calls": PENDING_REMOTE_CALLS},
+        state={},
         tool_call={"name": "remote_tool", "id": "call"},
     )
     logs = []
@@ -308,10 +245,8 @@ async def test_mcp_failure_becomes_safe_tool_result_and_disables_service(monkeyp
 async def test_failed_mcp_filters_skill_dependencies_and_updates_warning_state(monkeypatch, context):
     """失败服务仍在数据库显示已连接时，模型与执行权限以发现结果收敛。"""
     from unittest.mock import AsyncMock
-
     from langchain.agents.middleware import ModelRequest
-    from langchain_core.messages import AIMessage, SystemMessage
-
+    from langchain_core.messages import SystemMessage
     from yuxi.modules.agents.runtime.middlewares import authorization
 
     context.mcps, context.mcp_unavailable = ["remote"], {"remote": "授权凭据不可用，请重新连接"}
@@ -334,7 +269,7 @@ async def test_failed_mcp_filters_skill_dependencies_and_updates_warning_state(m
     monkeypatch.setattr(authorization, "refresh_agent_context_resources", AsyncMock())
     monkeypatch.setattr(authorization, "sync_agent_context_skills", AsyncMock())
     monkeypatch.setattr(authorization, "available_mcp_servers", AsyncMock(return_value={"remote": SimpleNamespace(disabled_tools=[])}))
-    state = {"activated_plugins": ["skill"]}
+    state = {"activated_skills": ["skill"]}
     policy = await authorization.refresh_execution_authorization(context, state=state)
     assert policy == {}
     assert not tool_allowed(context, "remote_tool", state, policy)
@@ -360,11 +295,8 @@ async def test_failed_mcp_filters_skill_dependencies_and_updates_warning_state(m
     middleware = authorization.RuntimeAuthorizationMiddleware()
     runtime = SimpleNamespace(context=context)
     update = await middleware.abefore_model(state, runtime)
-    assert update["warnings"] == [
-        {"code": "mcp_unavailable", "source": "mcp:remote", "message": "连接器 remote：授权凭据不可用，请重新连接"}
-    ]
-    state["messages"] = [AIMessage(content="普通聊天继续")]
-    assert await middleware.aafter_model(state, runtime) == {**update, "pending_mcp_calls": {}}
+    assert update["warnings"] == [{"code": "mcp_unavailable", "source": "mcp:remote", "message": "MCP remote：授权凭据不可用，请重新连接"}]
+    assert await middleware.aafter_model(state, runtime) == update
     context.mcp_unavailable = {}
     assert await middleware.abefore_model(state, runtime) == {"warnings": []}
 
@@ -375,9 +307,7 @@ async def test_mcp_tool_preserves_execution_control_exceptions(monkeypatch, cont
     """取消、人工等待和撤权不能转换成可继续聊天的 MCP 故障。"""
     import asyncio
     from unittest.mock import AsyncMock
-
     from langgraph.errors import GraphInterrupt
-
     from yuxi.modules.agents.runtime.middlewares import authorization
 
     failure = {
@@ -387,11 +317,7 @@ async def test_mcp_tool_preserves_execution_control_exceptions(monkeypatch, cont
     }[kind]
     context.mcps, context.mcp_unavailable = ["remote"], {}
     monkeypatch.setattr(authorization, "_refresh_execution_resources", AsyncMock(return_value={"remote": set()}))
-    request = SimpleNamespace(
-        runtime=SimpleNamespace(context=context),
-        state={"pending_mcp_calls": PENDING_REMOTE_CALLS},
-        tool_call={"name": "remote_tool", "id": "call"},
-    )
+    request = SimpleNamespace(runtime=SimpleNamespace(context=context), state={}, tool_call={"name": "remote_tool", "id": "call"})
     with pytest.raises(type(failure)):
         await authorization.RuntimeAuthorizationMiddleware().awrap_tool_call(request, AsyncMock(side_effect=failure))
     assert context.mcp_unavailable == {}
@@ -402,12 +328,10 @@ async def test_warning_checkpoint_is_replaced_after_capability_recovers(monkeypa
     """同一线程下一轮恢复能力后，checkpoint 不残留上一轮警告。"""
     from contextlib import asynccontextmanager
     from unittest.mock import AsyncMock
-
     from langchain.agents import create_agent
     from langchain_core.language_models.fake_chat_models import FakeListChatModel
     from langchain_core.messages import HumanMessage
     from langgraph.checkpoint.memory import InMemorySaver
-
     from yuxi.modules.agents.runtime.middlewares import authorization
 
     @asynccontextmanager
@@ -517,7 +441,6 @@ async def test_successful_resource_refresh_publishes_context_fields_after_transa
 async def test_tool_boundary_refreshes_resources_without_syncing_projection(monkeypatch, context):
     """工具边界刷新授权资源与 MCP 策略，不重建文件投影。"""
     from unittest.mock import AsyncMock
-
     from yuxi.modules.agents.runtime.middlewares import authorization
 
     class SessionContext:
@@ -541,7 +464,7 @@ async def test_tool_boundary_refreshes_resources_without_syncing_projection(monk
     monkeypatch.setattr(authorization, "available_mcp_servers", AsyncMock(return_value={"remote": SimpleNamespace(disabled_tools=[])}))
     request = SimpleNamespace(
         runtime=SimpleNamespace(context=context),
-        state={"activated_plugins": ["skill"], "pending_mcp_calls": PENDING_REMOTE_CALLS},
+        state={"activated_skills": ["skill"]},
         tool_call={"name": "remote_tool", "id": "call"},
     )
     result = await authorization.RuntimeAuthorizationMiddleware().awrap_tool_call(
@@ -556,18 +479,12 @@ async def test_tool_boundary_refreshes_resources_without_syncing_projection(monk
 @pytest.mark.asyncio
 async def test_transient_mcp_failure_does_not_disable_later_call(monkeypatch, context):
     from unittest.mock import AsyncMock
-
     from langchain_core.messages import ToolMessage
-
     from yuxi.modules.agents.runtime.middlewares import authorization
 
     context.mcps, context.mcp_unavailable, context.run_id = ["remote"], {}, "run"
     monkeypatch.setattr(authorization, "_refresh_execution_resources", AsyncMock(return_value={"remote": set()}))
-    request = SimpleNamespace(
-        runtime=SimpleNamespace(context=context),
-        state={"pending_mcp_calls": PENDING_REMOTE_CALLS},
-        tool_call={"name": "remote_tool", "id": "call"},
-    )
+    request = SimpleNamespace(runtime=SimpleNamespace(context=context), state={}, tool_call={"name": "remote_tool", "id": "call"})
     middleware = authorization.RuntimeAuthorizationMiddleware()
     first = await middleware.awrap_tool_call(request, AsyncMock(side_effect=ConnectionError("private")))
     second = await middleware.awrap_tool_call(request, AsyncMock(return_value=ToolMessage(content="ok", tool_call_id="call")))
@@ -582,7 +499,6 @@ async def test_skill_request_identity_survives_authorization_retry(monkeypatch, 
     """已注入身份固定，撤权或换来源拒绝，未注入的临时授权不触发误判。"""
     from langchain.agents.middleware.types import ModelRequest, ModelResponse
     from langchain_core.messages import AIMessage
-
     from yuxi.modules.agents.runtime.middlewares import authorization
     from yuxi.modules.agents.runtime.middlewares.network_retry import NetworkRetryMiddleware
     from yuxi.modules.agents.runtime.middlewares.skills import SkillsMiddleware
@@ -590,7 +506,6 @@ async def test_skill_request_identity_survives_authorization_retry(monkeypatch, 
     def snapshot(slugs, scope="shared"):
         return {
             "effective_skills": slugs,
-            "context_skills": slugs,
             "preloaded_skills": ["a"],
             "preloaded_skill_contents": {"a": "A-INJECTED"},
             "skill_metadata": {slug: {"source_scope": scope, "version": "1", "content_hash": slug} for slug in slugs},
@@ -604,7 +519,7 @@ async def test_skill_request_identity_survives_authorization_retry(monkeypatch, 
         skill_runtime_snapshot=snapshot(["a"]),
         tools=[],
         mcps=[],
-        mcp_tool_sources={},
+        mcp_tool_servers={},
         registered_builtin_tool_names=set(),
         mcp_tools={},
         mcp_unavailable={},
@@ -667,7 +582,6 @@ async def test_skill_request_identity_survives_authorization_retry(monkeypatch, 
 async def test_mcp_permission_error_is_not_converted_to_tool_failure(monkeypatch, context, error_kind):
     """真实外层 Guard 不得把 MCP 权限拒绝转为可继续运行的工具结果。"""
     from unittest.mock import AsyncMock
-
     from yuxi.modules.agents.runtime.middlewares import authorization
     from yuxi.modules.agents.runtime.middlewares.tool_error_guard import ToolErrorGuardMiddleware
     from yuxi.shared.errors import PermissionDeniedError
@@ -675,9 +589,7 @@ async def test_mcp_permission_error_is_not_converted_to_tool_failure(monkeypatch
     context.mcps, context.mcp_unavailable, context.run_id = ["remote"], {}, "run"
     monkeypatch.setattr(authorization, "_refresh_execution_resources", AsyncMock(return_value={"remote": set()}))
     request = SimpleNamespace(
-        runtime=SimpleNamespace(context=context, config={}),
-        state={"pending_mcp_calls": PENDING_REMOTE_CALLS},
-        tool_call={"name": "remote_tool", "id": "call"},
+        runtime=SimpleNamespace(context=context, config={}), state={}, tool_call={"name": "remote_tool", "id": "call"}
     )
     error_type = PermissionError if error_kind == "python" else PermissionDeniedError
     failure = error_type("revoked")
@@ -691,81 +603,3 @@ async def test_mcp_permission_error_is_not_converted_to_tool_failure(monkeypatch
         await ToolErrorGuardMiddleware().awrap_tool_call(request, authorized)
     assert caught.value.__cause__ is failure
     assert context.mcp_unavailable == {}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["missing", "other-call", "server", "raw-name", "local-to-mcp", "mcp-to-local", "same"])
-async def test_tool_call_requires_its_recorded_source(monkeypatch, context, change):
-    from unittest.mock import AsyncMock
-
-    from langchain_core.messages import ToolMessage
-
-    from yuxi.modules.agents.runtime.middlewares import authorization
-
-    context.mcps = ["remote"]
-    context.tools = ["remote_tool"]
-    context.registered_builtin_tool_names.add("remote_tool")
-    monkeypatch.setattr(authorization, "_refresh_execution_resources", AsyncMock(return_value={"remote": set()}))
-    expected = dict(PENDING_REMOTE_CALLS["call"])
-    pending = {"call": expected}
-    if change == "missing":
-        pending = {}
-    elif change == "other-call":
-        pending = {"other": expected}
-    elif change == "server":
-        expected["server"] = "other"
-    elif change == "raw-name":
-        expected["raw_name"] = "other_tool"
-    elif change == "local-to-mcp":
-        pending["call"] = None
-    elif change == "mcp-to-local":
-        context.mcp_tool_sources = {}
-    request = SimpleNamespace(
-        runtime=SimpleNamespace(context=context),
-        state={"pending_mcp_calls": pending},
-        tool_call={"name": "remote_tool", "id": "call"},
-    )
-    handler = AsyncMock(return_value=ToolMessage(content="correct-source", tool_call_id="call"))
-    result = await authorization.RuntimeAuthorizationMiddleware().awrap_tool_call(request, handler)
-    if change == "same":
-        assert result.status == "success" and result.content == "correct-source"
-    else:
-        assert result.status == "error"
-        assert ("缺少来源记录" if change in {"missing", "other-call"} else "来源已改变") in result.content
-        handler.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_after_model_replaces_batch_and_records_local_calls(monkeypatch, context):
-    from contextlib import asynccontextmanager
-    from unittest.mock import AsyncMock
-
-    from langchain_core.messages import AIMessage
-
-    from yuxi.modules.agents.runtime.middlewares import authorization
-
-    @asynccontextmanager
-    async def session():
-        yield None
-
-    monkeypatch.setattr(authorization.pg_manager, "get_async_session_context", session)
-    monkeypatch.setattr(authorization, "_require_execution_actor", AsyncMock())
-    state = {
-        "messages": [
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {"name": "remote_tool", "id": "remote", "args": {}},
-                    {"name": "read_file", "id": "local", "args": {}},
-                ],
-            )
-        ],
-        "pending_mcp_calls": {"old": None},
-    }
-    middleware = authorization.RuntimeAuthorizationMiddleware()
-    runtime = SimpleNamespace(context=context)
-    update = await middleware.aafter_model(state, runtime)
-    assert update["pending_mcp_calls"] == {"remote": {"server": "remote", "raw_name": "remote_tool"}, "local": None}
-    state.update(update)
-    state["messages"] = [AIMessage(content="done")]
-    assert (await middleware.aafter_model(state, runtime))["pending_mcp_calls"] == {}

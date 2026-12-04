@@ -2,7 +2,7 @@
  * 认证相关 API
  */
 
-import { apiAdminGet, apiDelete, apiGet, apiPost, apiPut, apiSuperAdminGet, buildQuery } from './base'
+import { apiAdminGet, apiDelete, apiGet, apiPost, apiPut, apiSuperAdminGet } from './base'
 
 /**
  * 获取 OIDC 配置
@@ -22,24 +22,8 @@ async function getOIDCLoginUrl(redirectPath = '/') {
   return apiGet(`/api/auth/oidc/login-url?${params}`, {}, false)
 }
 
-/** 查询管理页面的用户授权选项。 */
-async function getUserAccessOptions({ search, includeUids, roles, limit } = {}) {
-  const query = buildQuery({
-    search: (search || '').trim() || undefined,
-    include_uids: includeUids?.length ? includeUids.join(',') : undefined,
-    roles: roles?.length ? roles.join(',') : undefined,
-    limit
-  })
-  return apiAdminGet(`/api/auth/users/access-options${query ? `?${query}` : ''}`)
-}
-
-/** 只撤销当前 Yuxi 凭据，保留认证中心的共享登录状态。 */
-async function logout() {
-  return apiPost('/api/auth/oidc/logout', {})
-}
-
 /**
- * 使用一次性 code 交换 OIDC 登录结果。
+ * 使用一次性 code 交换 OIDC 登录结果
  * @param {string} code - 一次性登录 code
  * @returns {Promise<{
  *   access_token: string,
@@ -54,6 +38,15 @@ async function logout() {
  *   department_name: string | null
  * }>}
  */
+async function getUserAccessOptions() {
+  return apiAdminGet('/api/auth/users/access-options')
+}
+
+/** 只撤销当前 Yuxi 凭据，保留认证中心的共享登录状态。 */
+async function logout() {
+  return apiPost('/api/auth/oidc/logout', {})
+}
+
 async function exchangeOIDCCode(code) {
   return apiPost('/api/auth/oidc/exchange-code', { code }, {}, false)
 }
@@ -71,6 +64,11 @@ async function initialize(admin) {
 
 async function checkFirstRun() {
   return apiGet('/api/auth/check-first-run', {}, false)
+}
+
+async function getUsers({ skip = 0, limit = 100 } = {}) {
+  const params = new URLSearchParams({ skip: String(skip), limit: String(limit) })
+  return apiGet(`/api/auth/users?${params}`)
 }
 
 async function getUsersPage({
@@ -123,11 +121,6 @@ async function updateProfile(profileData) {
   return apiPut('/api/auth/profile', profileData)
 }
 
-/** 使用原密码修改当前本地账号的密码。 */
-async function changePassword(passwords) {
-  return apiPut('/api/auth/password', passwords)
-}
-
 async function checkUid(uid) {
   return apiSuperAdminGet(`/api/auth/check-uid/${encodeURIComponent(uid)}`)
 }
@@ -146,6 +139,7 @@ export const authApi = {
   login,
   initialize,
   checkFirstRun,
+  getUsers,
   getUsersPage,
   createUser,
   updateUser,
@@ -154,7 +148,6 @@ export const authApi = {
   uploadAvatar,
   getCurrentUser,
   updateProfile,
-  changePassword,
   checkUid,
   getOIDCConfig,
   getOIDCLoginUrl,

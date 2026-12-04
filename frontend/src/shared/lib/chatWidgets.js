@@ -1,5 +1,3 @@
-import { dataViewProperties, validateDataView } from './widgetDataViews.js'
-
 const MAX_SOURCE_LENGTH = 24000
 const MAX_NODES = 100
 const MAX_DEPTH = 8
@@ -28,7 +26,6 @@ const WIDGET_ICON_NAMES = [
   'chevron-right'
 ]
 const properties = {
-  ...dataViewProperties,
   Card: ['children', 'size', 'padding'],
   ListView: ['children'],
   ListViewItem: ['children', 'onClickAction', 'gap', 'align'],
@@ -57,6 +54,7 @@ const properties = {
   Caption: ['value', ...textProperties],
   Badge: ['label', 'color', 'variant', 'size', 'pill'],
   Icon: ['name', 'size', 'color'],
+  Chart: ['label', 'data', 'series', 'xAxis', 'showLegend', 'height'],
   Image: ['src', 'path', 'alt', 'caption', 'fit', 'aspectRatio'],
   ImageGroup: ['children'],
   Divider: [],
@@ -67,8 +65,8 @@ const properties = {
 export function parseWidget(source) {
   if (source.length > MAX_SOURCE_LENGTH) throw new Error('组件 JSON 超过 24000 字符')
   const root = JSON.parse(source)
-  if (!['Card', 'ListView', 'Image', 'ImageGroup', 'Form', 'Chart'].includes(root?.type))
-    throw new Error('根组件必须是 Card、ListView、Image、ImageGroup、Form 或 Chart')
+  if (!['Card', 'ListView', 'Image', 'ImageGroup', 'Form'].includes(root?.type))
+    throw new Error('根组件必须是 Card、ListView、Image、ImageGroup 或 Form')
   let count = 0
   const isTextValue = (value) => typeof value === 'string' && value.length <= 4000
   const isComposeAction = (value) =>
@@ -94,10 +92,7 @@ export function parseWidget(source) {
   function visit(node, depth, inActionItem = false, form = null) {
     if (++count > MAX_NODES || depth > MAX_DEPTH)
       throw new Error('组件树超过 100 个节点或 8 层深度')
-    const type = node?.type
-    const allowed = typeof type === 'string' && Object.hasOwn(properties, type)
-      ? properties[type]
-      : null
+    const allowed = Object.hasOwn(properties, node?.type) ? properties[node.type] : null
     if (!allowed || Object.keys(node).some((key) => key !== 'type' && !allowed.includes(key))) {
       throw new Error('组件类型或属性不受支持')
     }
@@ -186,6 +181,7 @@ export function parseWidget(source) {
     const enums = {
       align: ['start', 'center', 'end', 'baseline', 'stretch'],
       justify: ['start', 'center', 'end', 'between', 'around', 'evenly'],
+      flex: [0, 1, 'auto'],
       weight: ['normal', 'medium', 'semibold', 'bold'],
       textAlign: ['start', 'center', 'end'],
       variant:
@@ -204,12 +200,6 @@ export function parseWidget(source) {
       if (node[key] !== undefined && !values.includes(node[key]))
         throw new Error(`${key} 属性不受支持`)
     }
-    if (
-      node.flex !== undefined &&
-      node.flex !== 'auto' &&
-      (!Number.isSafeInteger(node.flex) || node.flex < 0)
-    )
-      throw new Error('flex 必须是非负整数或 auto')
     for (const key of ['gap', 'padding']) {
       if (
         node[key] !== undefined &&
@@ -232,8 +222,59 @@ export function parseWidget(source) {
     }
     if (node.type === 'Icon' && !WIDGET_ICON_NAMES.includes(node.name))
       throw new Error('图标名称不受支持')
-    if (Object.hasOwn(dataViewProperties, node.type)) validateDataView(node)
     if (node.type === 'Chart') {
+      if (!isTextValue(node.label) || !node.label.trim()) throw new Error('Chart 需要非空 label')
+      const isColumnKey = (value) =>
+        typeof value === 'string' &&
+        /^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(value) &&
+        !['constructor', 'prototype', '__proto__'].includes(value)
+      if (!isColumnKey(node.xAxis)) throw new Error('Chart xAxis 必须是合法数据列名')
+      if (!Array.isArray(node.series) || !node.series.length || node.series.length > 3)
+        throw new Error('Chart series 必须是包含 1–3 项的数组')
+      const seriesKeys = new Set()
+      for (const [index, series] of node.series.entries()) {
+        const location = `Chart series 第 ${index + 1} 项`
+        if (!series || typeof series !== 'object' || Array.isArray(series))
+          throw new Error(`${location}必须是对象`)
+        if (!['bar', 'line'].includes(series.type))
+          throw new Error(`${location}字段 "type" 只支持 bar/line`)
+        if (!isColumnKey(series.dataKey))
+          throw new Error(`${location}字段 "dataKey" 必须是合法数据列名`)
+        if (series.dataKey === node.xAxis)
+          throw new Error(`${location}字段 "dataKey" 不能与 xAxis 字段 "${node.xAxis}" 相同`)
+        if (seriesKeys.has(series.dataKey))
+          throw new Error(`${location}字段 "dataKey" 重复："${series.dataKey}"`)
+        seriesKeys.add(series.dataKey)
+        if (series.label !== undefined && (!isTextValue(series.label) || !series.label.trim()))
+          throw new Error(`${location}字段 "label" 必须是非空字符串，且不超过 4000 字符`)
+        const extraKey = Object.keys(series).find(
+          (key) => !['type', 'dataKey', 'label'].includes(key)
+        )
+        if (extraKey !== undefined) throw new Error(`${location}包含不支持的字段 "${extraKey}"`)
+      }
+      if (!Array.isArray(node.data)) throw new Error('Chart data 必须是数组')
+      if (node.data.length > 60)
+        throw new Error(`Chart data 最多 60 条记录，当前为 ${node.data.length} 条`)
+      const columns = [node.xAxis, ...seriesKeys]
+      for (const [index, row] of node.data.entries()) {
+        const location = `Chart data 第 ${index + 1} 条`
+        if (!row || typeof row !== 'object' || Array.isArray(row))
+          throw new Error(`${location}必须是对象`)
+        if (!Object.hasOwn(row, node.xAxis))
+          throw new Error(`${location}缺少横轴字段 "${node.xAxis}"（由 xAxis 指定）`)
+        if (!isTextValue(row[node.xAxis]) || !row[node.xAxis].trim())
+          throw new Error(`${location}字段 "${node.xAxis}" 必须是非空字符串，且不超过 4000 字符`)
+        for (const { dataKey } of node.series) {
+          if (!Object.hasOwn(row, dataKey))
+            throw new Error(`${location}缺少系列字段 "${dataKey}"（由 series.dataKey 指定）`)
+          if (!Number.isFinite(row[dataKey]))
+            throw new Error(`${location}字段 "${dataKey}" 必须是有限数字`)
+          if (Math.abs(row[dataKey]) > 1e12)
+            throw new Error(`${location}字段 "${dataKey}" 的绝对值不能超过 1e12`)
+        }
+        const extraKey = Object.keys(row).find((key) => !columns.includes(key))
+        if (extraKey !== undefined) throw new Error(`${location}包含未声明的字段 "${extraKey}"`)
+      }
       if (
         node.height !== undefined &&
         (!Number.isInteger(node.height) || node.height < 180 || node.height > 400)
@@ -256,26 +297,22 @@ export function parseWidget(source) {
         )
           throw new Error('Image path 必须是无跳转的沙盒虚拟绝对路径')
       } else {
-        if (!isTextValue(node.src))
-          throw new Error('Image src 必须是 HTTPS URL 或同源绝对路径')
-        const link = /^\[[^[\]\r\n]*\]\(([^()\s]+)\)$/.exec(node.src)
-        const src = link?.[1] ?? node.src
-        if (!src || /[\s\\]/.test(src))
+        if (!isTextValue(node.src) || !node.src || /[\s\\]/.test(node.src))
           throw new Error('Image src 必须是 HTTPS URL 或同源绝对路径')
         let url
         try {
-          url = new URL(src, 'https://widget.invalid')
+          url = new URL(node.src, 'https://widget.invalid')
         } catch {
           throw new Error('Image src 必须是 HTTPS URL 或同源绝对路径')
         }
         if (
-          (!src.startsWith('https://') && (!src.startsWith('/') || src.startsWith('//'))) ||
+          (!node.src.startsWith('https://') &&
+            (!node.src.startsWith('/') || node.src.startsWith('//'))) ||
           url.protocol !== 'https:' ||
           url.username ||
           url.password
         )
           throw new Error('Image src 必须是无凭据的 HTTPS URL 或同源绝对路径')
-        node.src = src
       }
       if (!isTextValue(node.alt) || !node.alt.trim()) throw new Error('Image 需要非空 alt')
       if (node.caption !== undefined && (!isTextValue(node.caption) || !node.caption.trim()))

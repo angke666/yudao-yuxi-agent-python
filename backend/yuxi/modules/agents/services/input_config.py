@@ -7,7 +7,6 @@ from dataclasses import fields
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from yuxi.modules.agents.runtime.context import ResourceSelection, validate_resource_selection
 from yuxi.modules.agents.runtime.tool_approval import DEFAULT_TOOL_APPROVAL_MODE, normalize_tool_approval_mode
 from yuxi.modules.models.providers.cache import model_cache
 from yuxi.modules.system.options import system_options
@@ -22,18 +21,12 @@ async def resolve_agent_context_snapshot(
     db: AsyncSession | None = None,
 ) -> dict:
     """保存配置值与 Schema 默认值，保留资源选择而不固化授权结果。"""
-    context = configured_agent_context(agent_item, agent_backend)
+    context = agent_backend.context_schema()
+    context.update_config((agent_item.config_json or {}).get("context") or {})
     context.model = await resolve_agent_run_model_spec(model_spec, context.model, db)
     snapshot = {item.name: deepcopy(getattr(context, item.name)) for item in fields(context) if item.metadata.get("configurable", True)}
     snapshot["tool_approval_mode"] = resolve_agent_run_tool_approval_mode(tool_approval_mode)
     return snapshot
-
-
-def configured_agent_context(agent_item, agent_backend):
-    """结合后端默认值与智能体已保存的配置。"""
-    context = agent_backend.context_schema()
-    context.update_config((agent_item.config_json or {}).get("context") or {})
-    return context
 
 
 async def resolve_agent_run_model_spec(requested_model: str | None, configured_model: str | None, db: AsyncSession | None = None) -> str:
@@ -59,17 +52,3 @@ def resolve_agent_run_tool_approval_mode(requested_mode: str | None) -> str:
         return normalize_tool_approval_mode(source)
     except ValueError as exc:
         raise InvalidInputError(str(exc)) from exc
-
-
-def merge_mcp_selections(*selections: ResourceSelection) -> ResourceSelection:
-    """合并会话连接器选择，保序去重并保留 all 的动态语义。"""
-    try:
-        selections = [validate_resource_selection("mcps", selection) for selection in selections]
-    except ValueError as exc:
-        raise InvalidInputError(str(exc)) from exc
-    merged = []
-    for selection in selections:
-        if selection == "all":
-            return "all"
-        merged.extend(selection)
-    return list(dict.fromkeys(merged))
