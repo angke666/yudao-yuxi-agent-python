@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from yuxi.modules.agents.services.subscriptions import _Cursor, _parse_cursor
+from yuxi.modules.agents.services.event_cursor import EventCursor, parse_cursor
 from yuxi.modules.agents.services.scheduler import Dispatch, deliver
 from yuxi.modules.agents.services.turns import _summarize_turn_usage, _validate_resume_response
 from yuxi.shared.errors import DomainError, InvalidInputError
@@ -12,10 +12,10 @@ from yuxi.shared.errors import DomainError, InvalidInputError
 
 def test_thread_cursor_round_trip_across_receipt_run_and_redis_positions():
     """接收序号、Run 序号和 Redis 位置能独立恢复。"""
-    cursor = _Cursor(receipt_seq=31, run_seq=12, event_seq="172-4", run_phase=1)
-    assert _parse_cursor(cursor.encode()) == cursor
+    cursor = EventCursor(receipt_seq=31, run_seq=12, event_seq="172-4", run_phase=1)
+    assert parse_cursor(cursor.encode()) == cursor
     with pytest.raises(DomainError) as error:
-        _parse_cursor("12-0")
+        parse_cursor("12-0")
     assert isinstance(error.value, InvalidInputError)
 
 

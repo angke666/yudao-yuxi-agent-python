@@ -3,6 +3,8 @@
 import re
 from datetime import datetime
 
+from yuxi.modules.agents.services.event_cursor import EventCursor
+
 _INTERPRETER_DUMP = re.compile(r"<(?:[A-Za-z_][\w.]*)(?: [^>\n]*)? at 0x[0-9a-fA-F]+>|Traceback \(most recent call last\)")
 PUBLIC_RUN_FAILURE = "执行未能完成，请稍后重试。"
 
@@ -42,6 +44,7 @@ def session_resource(session, turn, run, queued_count, last_active_at, unread, *
             "id": turn.id,
             "status": turn_status(turn, run),
             "current_run_id": turn.current_run_id,
+            "replay_cursor": EventCursor(run_seq=run.execution_seq).encode() if run else None,
             "result_run_id": turn.result_run_id,
             "waitpoint": turn.waitpoint,
         }

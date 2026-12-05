@@ -1,7 +1,7 @@
 """智能体定义、后端与专属 Skill 路由。"""
 
-from typing import Literal
 import hashlib
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -21,8 +21,8 @@ from yuxi.modules.agents.services.definitions import (
     ensure_default_agent_definition,
     get_agent_definition_by_slug,
     get_visible_agent_definition,
-    lock_agent_definition,
     list_visible_agent_definitions,
+    lock_agent_definition,
     serialize_agent_definition,
     set_default_agent_definition,
     update_agent_definition,

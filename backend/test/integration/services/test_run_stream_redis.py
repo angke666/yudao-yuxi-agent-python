@@ -9,6 +9,7 @@ from yuxi.modules.agents.services.transport import (
     RUN_EVENTS_STREAM_TTL_SECONDS,
     append_run_stream_event,
     get_redis_client,
+    run_stream_lost_prefix,
 )
 from yuxi.infrastructure.redis import close_async_redis_client
 
@@ -41,5 +42,20 @@ async def test_stream_batch_preserves_payload_and_expiry():
         assert rows[0][1]["version"] == "2"
         assert json.loads(rows[0][1]["event"]) == event
         assert 0 < await redis.ttl(key) <= RUN_EVENTS_STREAM_TTL_SECONDS
+    finally:
+        await redis.delete(key)
+
+
+async def test_initial_replay_detects_trimmed_prefix():
+    """即使读者没有旧游标，保留下来的尾部也不能冒充完整回放。"""
+    run_id = str(uuid.uuid4())
+    key = f"run:events:v2:{run_id}"
+    redis = await get_redis_client()
+    try:
+        for n in range(3):
+            await append_run_stream_event(run_id, {"yuxi": {"run_id": run_id}, "ordinal": n})
+        assert not await run_stream_lost_prefix(run_id)
+        await redis.xtrim(key, maxlen=1, approximate=False)
+        assert await run_stream_lost_prefix(run_id)
     finally:
         await redis.delete(key)

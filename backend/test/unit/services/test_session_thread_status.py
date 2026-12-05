@@ -163,7 +163,7 @@ async def test_latest_run_wins_and_viewed_mark_tracks_exact_run(session):
 async def test_viewed_mark_does_not_complete_active_run(session):
     """活动 Run 仍保持加载状态，不能被查看操作伪装为完成。"""
     thread = await _seed_thread(session, "thread-active")
-    await _seed_run(session, thread, "run-active", "running")
+    run = await _seed_run(session, thread, "run-active", "running")
     await session.commit()
 
     await mark_thread_viewed(db=session, thread_id=thread.thread_id, scope=SCOPE)
@@ -173,6 +173,7 @@ async def test_viewed_mark_does_not_complete_active_run(session):
         "id": "turn-run-active",
         "status": "in_progress",
         "current_run_id": "run-active",
+        "replay_cursor": f"2.0.{run.execution_seq}.0-0.0",
         "waitpoint": None,
         "result_run_id": None,
     }

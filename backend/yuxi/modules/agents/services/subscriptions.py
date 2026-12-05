@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
 
 from yuxi.infrastructure.observability.logging import logger
 from yuxi.infrastructure.postgres.manager import pg_manager
@@ -15,47 +13,16 @@ from yuxi.modules.agents.repositories.input_receipt import AgentInputReceiptRepo
 from yuxi.modules.agents.repositories.runs import TERMINAL_RUN_STATUSES, AgentRunRepository
 from yuxi.modules.agents.repositories.turn import AgentTurnRepository
 from yuxi.modules.agents.scope import ActorScope
+from yuxi.modules.agents.services.event_cursor import parse_cursor
 from yuxi.modules.agents.services.openai_events import OpenAIEventAdapter
 from yuxi.modules.agents.services.public_resources import turn_core
 from yuxi.modules.agents.services.thread_access import require_thread
-from yuxi.modules.agents.services.transport import list_recent_run_stream_events, list_run_stream_events
+from yuxi.modules.agents.services.transport import list_recent_run_stream_events, list_run_stream_events, run_stream_lost_prefix
 from yuxi.shared.datetime import utc_now
-from yuxi.shared.errors import InvalidInputError
 from yuxi.shared.hashing import hash_id
 
 SSE_HEARTBEAT_SECONDS = int(os.getenv("RUN_SSE_HEARTBEAT_SECONDS", "15"))
 SSE_MAX_CONNECTION_MINUTES = int(os.getenv("RUN_SSE_MAX_CONNECTION_MINUTES", "30"))
-_CURSOR = re.compile(r"^2\.(\d+)\.(\d+)\.(\d+-\d+)\.([0-7])$")
-
-
-@dataclass(slots=True)
-class _Cursor:
-    """分别保存接收序号、执行序号、Redis 位置和持久边界。"""
-
-    receipt_seq: int = 0
-    run_seq: int = 0
-    event_seq: str = "0-0"
-    run_phase: int = 0
-
-    def encode(self) -> str:
-        """生成本协议版本的 Last-Event-ID。"""
-        return f"2.{self.receipt_seq}.{self.run_seq}.{self.event_seq}.{self.run_phase}"
-
-
-def _parse_cursor(raw: str | None) -> _Cursor:
-    """拒绝旧版本和损坏 cursor。"""
-    if not raw:
-        return _Cursor()
-    match = _CURSOR.fullmatch(raw)
-    if match is None:
-        raise InvalidInputError("事件游标无效或版本不兼容")
-    receipt, run, event, phase = match.groups()
-    return _Cursor(int(receipt), int(run), event, int(phase))
-
-
-def validate_event_cursor(raw: str | None) -> None:
-    """在发送响应头前校验恢复位置。"""
-    _parse_cursor(raw)
 
 
 async def stream_thread_events(
@@ -65,7 +32,7 @@ async def stream_thread_events(
     after_cursor: str | None = None,
 ) -> AsyncIterator[tuple[str, dict]]:
     """读取已提交的业务边界并直接转发逐条公开事件。"""
-    cursor = _parse_cursor(after_cursor)
+    cursor = parse_cursor(after_cursor)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + SSE_MAX_CONNECTION_MINUTES * 60
     next_heartbeat = loop.time() + SSE_HEARTBEAT_SECONDS
@@ -141,11 +108,14 @@ async def stream_thread_events(
                 try:
                     events = await list_run_stream_events(run.id, after_seq=cursor.event_seq)
                     oldest = await list_run_stream_events(run.id, after_seq="0-0", limit=1)
+                    lost_prefix = cursor.event_seq == "0-0" and bool(events) and await run_stream_lost_prefix(run.id)
                 except Exception as exc:
                     logger.warning("读取 Run 增量失败: run={} error={}", run.id, exc)
-                    events, oldest = [], []
-                expired = (cursor.event_seq != "0-0" and (not oldest or _redis_id(oldest[0]["seq"]) > _redis_id(cursor.event_seq))) or (
-                    run.status in TERMINAL_RUN_STATUSES and not events and not oldest
+                    events, oldest, lost_prefix = [], [], False
+                expired = (
+                    lost_prefix
+                    or (cursor.event_seq != "0-0" and (not oldest or _redis_id(oldest[0]["seq"]) > _redis_id(cursor.event_seq)))
+                    or (run.status in TERMINAL_RUN_STATUSES and not events and not oldest)
                 )
                 position = (run.id, cursor.event_seq)
                 if expired and position not in resynced:

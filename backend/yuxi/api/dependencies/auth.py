@@ -4,9 +4,9 @@ from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from yuxi.api.dependencies.studio_identity import resolve_studio_principal
 from yuxi.infrastructure.postgres.manager import pg_manager
 from yuxi.modules.identity.models import APIKey, User
-from yuxi.modules.identity.services.studio_identity import resolve_studio_principal
 from yuxi.modules.identity.security import AuthUtils
 from yuxi.modules.identity.services.public_auth import verify_api_key
 from yuxi.modules.knowledge.mcp import KNOWLEDGE_MCP_PATH

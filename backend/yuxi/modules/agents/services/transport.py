@@ -6,6 +6,8 @@ import asyncio
 import json
 import os
 
+from redis.exceptions import ResponseError
+
 from yuxi.infrastructure.observability.logging import logger
 from yuxi.infrastructure.redis import get_async_redis_client
 from yuxi.infrastructure.redis.queue import get_arq_pool
@@ -144,6 +146,18 @@ async def list_run_stream_events(
         if event is not None:
             events.append(event)
     return events
+
+
+async def run_stream_lost_prefix(run_id: str) -> bool:
+    """首订从零回放时，识别 Redis 已经裁去的事件前缀。"""
+    redis = await get_redis_client()
+    try:
+        info = await redis.xinfo_stream(_event_stream_key(run_id))
+    except ResponseError as error:
+        if str(error).lower() == "no such key":
+            return True
+        raise
+    return info["entries-added"] > info["length"]
 
 
 async def list_recent_run_stream_events(run_id: str, *, limit: int = 100) -> list[dict]:

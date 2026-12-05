@@ -8,7 +8,7 @@ import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
-from yuxi.modules.identity.services import studio_identity
+from yuxi.api.dependencies import studio_identity
 
 
 @pytest.fixture
