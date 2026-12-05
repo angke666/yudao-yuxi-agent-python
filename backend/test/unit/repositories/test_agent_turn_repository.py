@@ -5,6 +5,7 @@ import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from test.support.sqlite import create_utc_sqlite_engine
+from yuxi.modules.agents.repositories.messages import MessageRepository
 from yuxi.modules.agents.repositories.turn import AgentTurnRepository
 from yuxi.modules.agents.models.runs import AgentRun
 from yuxi.modules.agents.models.turns import AgentTurn
@@ -130,6 +131,8 @@ async def test_usage_includes_bound_final_output_across_runs_but_excludes_unboun
         (first.id, "model-final"),
         (resumed.id, "model-final"),
     ]
+    usage = await MessageRepository(session).list_model_usage(session_record_id=agent_session.id, turn_id=turn.id, after=0, limit=100)
+    assert {row.id for row in usage} == {message.id for message in audits}
     assert audits[-1].id == final_output.id
     assert sum((message.usage or {}).get("total_tokens", 0) for message in audits) == 22
 

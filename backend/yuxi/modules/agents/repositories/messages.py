@@ -57,9 +57,11 @@ class MessageRepository:
             .where(
                 Message.session_record_id == session_record_id,
                 Message.turn_id == turn_id,
+                AgentRun.session_record_id == session_record_id,
+                AgentRun.turn_id == turn_id,
                 Message.role == "assistant",
-                Message.run_id.is_not(None),
                 Message.operation_id.is_not(None),
+                or_(Message.message_type == MODEL_AUDIT_MESSAGE_TYPE, Message.id == AgentRun.output_message_id),
                 Message.id > after,
             )
             .order_by(Message.id)
