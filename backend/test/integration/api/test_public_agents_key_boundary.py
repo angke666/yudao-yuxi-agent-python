@@ -62,9 +62,7 @@ async def test_unbound_key_uses_owners_product_thread_scope(test_client, admin_h
         finally:
             workspace.delete_authorized_path(file_path, root="/")
 
-        updated = await test_client.put(
-            f"/api/user/apikey/{created_key.key_id}", json={"access_level": "agents"}, headers=admin_headers
-        )
+        updated = await test_client.put(f"/api/user/apikey/{created_key.key_id}", json={"access_level": "agents"}, headers=admin_headers)
         assert updated.status_code == 200 and updated.json()["api_key"]["app_id"] is None
         accessible = await test_client.get(f"/api/v1/agents/sessions/{thread_id}", headers=key_headers)
         assert accessible.status_code == 200 and accessible.json()["id"] == thread_id
@@ -119,6 +117,17 @@ async def test_agents_key_cannot_use_product_routes_or_spoof_source(test_client,
         assert directory.status_code == 200, directory.text
         assert directory.headers["X-App-Id"] == "integration-app"
         assert isinstance(directory.json()["data"], list)
+
+        expected = await test_client.get(
+            "/api/v1/agents/",
+            headers={**headers, "X-Expected-App-Id": "integration-app"},
+        )
+        assert expected.status_code == 200, expected.text
+        mismatched = await test_client.get(
+            "/api/v1/agents/",
+            headers={**headers, "X-Expected-App-Id": "other-app"},
+        )
+        assert mismatched.status_code == 403, mismatched.text
 
         for path in ("/api/agent", "/api/user/apikey/"):
             blocked = await test_client.get(path, headers=headers)

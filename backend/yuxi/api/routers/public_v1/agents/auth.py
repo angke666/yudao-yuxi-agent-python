@@ -33,11 +33,14 @@ class PublicAgentContext:
 async def require_public_context(
     request: Request,
     end_user_id: str | None = Header(default=None, alias="X-End-User-Id"),
+    expected_app_id: str | None = Header(default=None, alias="X-Expected-App-Id"),
     owner: User = Depends(get_required_user),
     db: AsyncSession = Depends(get_db),
 ) -> PublicAgentContext:
     """将产品 JWT、本人 Key 和 APP Key 映射到各自的用户作用域。"""
     api_key = getattr(request.state, "api_key", None)
+    if expected_app_id is not None and (api_key is None or api_key.app_id != expected_app_id):
+        raise HTTPException(status_code=403, detail="调用凭据和预期 APP 不匹配")
     try:
         user = await resolve_public_user(owner=owner, api_key=api_key, end_user_id=end_user_id, db=db)
     except InvalidEndUserId as exc:

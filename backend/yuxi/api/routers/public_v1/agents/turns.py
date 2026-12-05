@@ -17,11 +17,12 @@ from yuxi.api.routers.public_v1.agents.schemas import (
     TurnResponse,
 )
 from yuxi.modules.agents.services.inputs import get_input_snapshot, get_receipt_snapshot
-from yuxi.modules.agents.services.message_audits import get_thread_audits
+from yuxi.modules.agents.services.message_audits import get_thread_audits, get_turn_usage
 from yuxi.modules.agents.services.public_items import list_session_items
 from yuxi.modules.agents.services.public_resources import event_receipt
 from yuxi.modules.agents.services.runs import get_run_snapshot
 from yuxi.modules.agents.services.turns import get_turn_snapshot, list_turn_page
+
 
 router = APIRouter(dependencies=[Depends(require_public_context)], responses=PUBLIC_ERRORS)
 
@@ -146,3 +147,15 @@ async def list_public_turn_items(
         limit=limit,
         order=order,
     )
+
+
+@router.get("/sessions/{session_id}/turns/{turn_id}/usage", summary="按轮次读取逐次模型用量")
+async def retrieve_public_turn_usage(
+    session_id: str,
+    turn_id: str,
+    after: int = Query(default=0, ge=0, le=9223372036854775807),
+    context: PublicAgentContext = Depends(require_public_context),
+    db: AsyncSession = Depends(get_db),
+):
+    """仅返回该 APP 终端用户的模型用量，不包含提示词、回复及密钥。"""
+    return await get_turn_usage(db=db, scope=context.scope, session_id=session_id, turn_id=turn_id, after=after)

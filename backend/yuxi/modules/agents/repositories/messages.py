@@ -49,6 +49,24 @@ class MessageRepository:
         """绑定调用者的持久事务。"""
         self.db = db_session
 
+    async def list_model_usage(self, *, session_record_id: int, turn_id: str, after: int, limit: int):
+        """读取模型用量投影，包括已发布为普通历史的模型输出。"""
+        result = await self.db.execute(
+            select(Message.id, Message.run_id, Message.operation_id, Message.execution_status, Message.usage, AgentRun.token_usage)
+            .join(AgentRun, AgentRun.id == Message.run_id)
+            .where(
+                Message.session_record_id == session_record_id,
+                Message.turn_id == turn_id,
+                Message.role == "assistant",
+                Message.run_id.is_not(None),
+                Message.operation_id.is_not(None),
+                Message.id > after,
+            )
+            .order_by(Message.id)
+            .limit(limit)
+        )
+        return result.all()
+
     async def add_message(
         self,
         session_record_id: int,

@@ -15,7 +15,7 @@ from yuxi.modules.agents.services.thread_access import require_thread
 from yuxi.modules.agents.tool_results import normalize_tool_result
 from yuxi.modules.models.utils import parse_assistant_message_body
 from yuxi.shared.datetime import format_utc_datetime
-from yuxi.shared.errors import PermissionDeniedError
+from yuxi.shared.errors import StateConflictError, PermissionDeniedError, ResourceNotFoundError
 
 MESSAGE_AUDIT_LIMIT = 500
 AGENT_RUN_TRACE_LIMIT = 500
@@ -45,6 +45,53 @@ async def get_thread_audits(*, db: AsyncSession, scope: ActorScope, thread_id: s
         "runs_truncated": runs_truncated,
         "truncated": truncated,
     }
+
+
+async def get_turn_usage(*, db: AsyncSession, scope: ActorScope, session_id: str, turn_id: str, after: int) -> dict:
+    """按 APP、终端用户和 Turn 查询可结算的用量事实。"""
+    if not scope.app_id:
+        raise PermissionDeniedError("需要 APP 凭据")
+    session = await require_thread(db=db, scope=scope, thread_id=session_id)
+    turn = await AgentTurnRepository(db).get_for_scope(
+        turn_id=turn_id,
+        thread_id=session_id,
+        uid=scope.uid,
+        app_id=scope.app_id,
+    )
+    if turn is None:
+        raise ResourceNotFoundError("Turn 不存在")
+    if turn.status not in {"completed", "failed", "cancelled"}:
+        raise StateConflictError("轮次尚未结束，用量未确定")
+    page_size = 100
+    rows = await MessageRepository(db).list_model_usage(
+        session_record_id=session.id,
+        turn_id=turn.id,
+        after=after,
+        limit=page_size + 1,
+    )
+    page = rows[:page_size]
+    return {
+        "data": [
+            {
+                "run_id": row.run_id,
+                "operation_id": row.operation_id,
+                "usage": _reported_usage(row.usage, row.token_usage) if row.execution_status == "completed" else None,
+            }
+            for row in page
+        ],
+        "has_more": len(rows) > page_size,
+        "next": page[-1].id if page else after,
+    }
+
+
+def _reported_usage(value: dict | None, aggregate: dict | None) -> dict | None:
+    """运行汇总的可信度筛选是报价前置条件，缺失时保留待核对记录。"""
+    if not isinstance(value, dict) or not isinstance(aggregate, dict) or aggregate.get("complete") is not True:
+        return None
+    fields = ("input_tokens", "output_tokens", "total_tokens")
+    if any(type(value.get(field)) is not int or value[field] < 0 for field in fields):
+        return None
+    return {field: value[field] for field in fields}
 
 
 def _serialize_message_audit(message: Any) -> dict[str, Any]:
