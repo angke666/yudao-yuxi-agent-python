@@ -1,3 +1,4 @@
+import { nativeStorage } from '../../../apis/hosted_transport.js'
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { useUserStore } from '@/modules/identity'
@@ -88,7 +89,7 @@ export const useChatUIStore = defineStore(
   {
     persist: {
       key: 'chat-ui-store',
-      storage: typeof localStorage === 'undefined' ? undefined : localStorage,
+      get storage() {return nativeStorage('localStorage')},
       pick: ['sidebarCollapsed', 'navigationByUser'],
       debug: true
     }

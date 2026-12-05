@@ -1,10 +1,11 @@
+import { nativeStorage } from '../../../apis/hosted_transport.js'
 import { ref, computed } from 'vue'
 import { defineStore } from 'pinia'
 import { brandApi } from '@/apis/system_api'
 
 function readDebugMode() {
   try {
-    return localStorage.getItem('yuxi_debug_mode') === 'true'
+    return nativeStorage('localStorage').getItem('yuxi_debug_mode') === 'true'
   } catch {
     return false
   }
@@ -42,9 +43,9 @@ export const useInfoStore = defineStore('info', () => {
     debugMode.value = Boolean(enabled)
     try {
       if (debugMode.value) {
-        localStorage.setItem('yuxi_debug_mode', 'true')
+        nativeStorage('localStorage').setItem('yuxi_debug_mode', 'true')
       } else {
-        localStorage.removeItem('yuxi_debug_mode')
+        nativeStorage('localStorage').removeItem('yuxi_debug_mode')
       }
     } catch {
       // localStorage 不可用时仍保留当前页面内的响应式状态。

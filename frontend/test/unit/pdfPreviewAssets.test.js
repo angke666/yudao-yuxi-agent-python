@@ -16,7 +16,7 @@ test('PDF 本地 CMap 开发响应和构建产物与依赖字节一致', async (
     new URL('../../src/shared/ui/PdfPreview.vue', import.meta.url),
     'utf8'
   )
-  assert.match(component, /cMapUrl: '\/assets\/pdfjs-cmaps\/'/)
+  assert.match(component, /cMapUrl: import\.meta\.env\.BASE_URL \+ 'assets\/pdfjs-cmaps\/'/)
   assert.doesNotMatch(component, /cdn\.jsdelivr/)
   const server = await createTestServer({ server: { host: '127.0.0.1', port: 0 } })
   try {

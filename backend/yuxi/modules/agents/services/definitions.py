@@ -227,3 +227,7 @@ async def get_visible_agent_definition(db, *, user: User, slug: str) -> Agent | 
 async def get_agent_definition_by_slug(db, *, slug: str) -> Agent | None:
     """按标识读取 Agent 定义，供只读管理入口使用。"""
     return await AgentRepository(db).get_by_slug(slug)
+
+
+async def lock_agent_definition(db, slug: str):
+    return await AgentRepository(db).lock_definition(slug)

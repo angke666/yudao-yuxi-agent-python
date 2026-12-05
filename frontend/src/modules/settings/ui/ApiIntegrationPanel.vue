@@ -10,7 +10,7 @@
         >
           <template #icon><RefreshCw :size="16" :class="{ 'yuxi-rotate': loading }" /></template>
         </a-button>
-        <a-button type="primary" class="lucide-icon-btn" @click="openKeyManager">
+        <a-button v-if="!isHosted()" type="primary" class="lucide-icon-btn" @click="openKeyManager">
           <Plus :size="14" />
           创建 API Key
         </a-button>
@@ -98,6 +98,7 @@
 </template>
 
 <script setup>
+import { isHosted } from '@/apis/hosted_transport'
 import { computed, inject, onMounted, ref } from 'vue'
 import { AppWindow, Plus, RefreshCw } from '@lucide/vue'
 import { apikeyApi, publicApiEndpoints } from '@/apis/apikey_api'

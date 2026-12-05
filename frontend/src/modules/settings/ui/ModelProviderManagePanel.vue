@@ -1,4 +1,5 @@
 <script setup>
+import { granted } from '@/apis/hosted_transport'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import {
@@ -781,7 +782,7 @@ defineExpose({
             :class="{ 'is-spinning': loading }"
           />
         </a-button>
-        <a-button type="primary" class="lucide-icon-btn" @click="openCreateProviderModal">
+        <a-button v-if="granted('models', 'write')" type="primary" class="lucide-icon-btn" @click="openCreateProviderModal">
           <Plus :size="14" />
           新增供应商
         </a-button>
@@ -837,7 +838,7 @@ defineExpose({
               type="button"
               :aria-label="`选择 ${provider.display_name} 模型`"
             ></button>
-            <button
+            <button v-if="granted('models', 'write')"
               class="provider-settings-btn lucide-icon-btn"
               type="button"
               :aria-label="`配置 ${provider.display_name} 供应商`"
@@ -883,7 +884,7 @@ defineExpose({
               type="button"
               :aria-label="`配置 ${provider.display_name}`"
             ></button>
-            <button
+            <button v-if="granted('models', 'write')"
               class="provider-settings-btn lucide-icon-btn"
               type="button"
               :aria-label="`配置 ${provider.display_name} 供应商`"
@@ -929,7 +930,7 @@ defineExpose({
       <template #footer>
         <div class="provider-modal-footer">
           <a-button
-            v-if="editingProviderId"
+            v-if="granted('models', 'delete') && (editingProviderId)"
             danger
             class="lucide-icon-btn"
             :disabled="saving"
@@ -941,7 +942,7 @@ defineExpose({
           <span v-else></span>
           <div class="provider-modal-footer-actions">
             <a-button :disabled="saving" @click="showProviderModal = false">取消</a-button>
-            <a-button
+            <a-button v-if="granted('models', 'write')"
               type="primary"
               :loading="saving"
               @click="editingProviderId ? saveProvider() : createProvider()"
@@ -1122,7 +1123,7 @@ defineExpose({
               已启用模型 ({{ currentProviderForModels.enabled_models?.length || 0 }})
             </h4>
             <div class="actions">
-              <a-button
+              <a-button v-if="granted('models', 'write')"
                 size="small"
                 class="lucide-icon-btn"
                 @click="openCreateModal(currentProviderForModels)"
@@ -1177,7 +1178,7 @@ defineExpose({
                 <span v-else>{{ model.dimension || '-' }}</span>
               </span>
               <span class="col-ops">
-                <a-button
+                <a-button v-if="granted('models', 'write')"
                   size="small"
                   class="model-test-button"
                   :class="{
@@ -1195,7 +1196,7 @@ defineExpose({
                   />
                   <Zap v-else :size="13" />
                 </a-button>
-                <a-button
+                <a-button v-if="granted('models', 'write')"
                   size="small"
                   class="lucide-icon-btn"
                   :title="`配置 ${getModelDisplayName(model)}`"
@@ -1204,7 +1205,7 @@ defineExpose({
                 >
                   <Settings2 :size="13" />
                 </a-button>
-                <a-button
+                <a-button v-if="granted('models', 'delete')"
                   size="small"
                   danger
                   class="lucide-icon-btn"
@@ -1319,7 +1320,7 @@ defineExpose({
                     }}
                   </span>
                   <span v-else class="remote-price placeholder">N/A</span>
-                  <a-button
+                  <a-button v-if="granted('models', 'write')"
                     size="small"
                     :type="
                       currentProviderForModels.enabled_models?.some((m) => m.id === remoteModel.id)

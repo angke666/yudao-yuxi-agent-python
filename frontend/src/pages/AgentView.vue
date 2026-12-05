@@ -7,6 +7,7 @@
       :single-mode="false"
       :initial-project-id="draftProjectId"
       :is-new-session="!threadId"
+      :send-disabled="!threadId && !!agentId"
       @thread-change="handleThreadChange"
     >
       <template #input-actions-left="{ hasActiveThread, isCreatingThread, agentId: sessionAgentId }">
@@ -59,7 +60,10 @@ const coordinator = createThreadRouteCoordinator({
   initializeAgents: async () => {
     if (!agentStore.isInitialized) await agentStore.initialize()
   },
-  selectAgent: (id) => agentStore.selectAgent(id),
+  selectAgent: async (id) => {
+    await agentStore.selectAgent(id)
+    if (agentStore.selectedAgentId !== id) throw new Error('指定的智能体尚未就绪，请重新打开对话')
+  },
   rejectThread: () => router.replace({ name: 'AgentComp' }),
   consumeAgent: () => {
     const query = { ...router.currentRoute.value.query }

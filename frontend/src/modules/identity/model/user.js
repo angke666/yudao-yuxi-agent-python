@@ -1,3 +1,5 @@
+import { nativeStorage } from '../../../apis/hosted_transport.js'
+import { isHosted, hostHeaders } from '../../../apis/hosted_transport.js'
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { authApi } from '@/apis/auth_api'
@@ -8,7 +10,7 @@ import { useSessionFeedbackStore } from '@/modules/session'
 
 export const useUserStore = defineStore('user', () => {
   // 状态
-  const token = ref(localStorage.getItem('user_token') || '')
+  const token = ref(isHosted() ? 'host-session' : nativeStorage('localStorage').getItem('user_token') || '')
   const userId = ref(null)
   const username = ref('')
   const uid = ref('')
@@ -42,7 +44,7 @@ export const useUserStore = defineStore('user', () => {
     userRole.value = data.role
     departmentId.value = data.department_id || null
     departmentName.value = data.department_name || ''
-    localStorage.setItem('user_token', data.access_token)
+    if (!isHosted()) localStorage.setItem('user_token', data.access_token)
   }
 
   async function login(credentials) {
@@ -75,7 +77,7 @@ export const useUserStore = defineStore('user', () => {
     useSessionFeedbackStore().reset()
 
     // 只清除 token
-    localStorage.removeItem('user_token')
+    if (!isHosted()) localStorage.removeItem('user_token')
   }
 
   async function initialize(admin) {
@@ -101,6 +103,7 @@ export const useUserStore = defineStore('user', () => {
 
   // 用于API请求的授权头
   function getAuthHeaders() {
+    if (isHosted()) return hostHeaders()
     return {
       Authorization: `Bearer ${token.value}`
     }

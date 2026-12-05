@@ -1,7 +1,7 @@
 <template>
   <div class="extensions-view extension-page-root">
     <PageHeader
-      v-if="!isDetailPage"
+      v-if="!isDetailPage && !isHosted()"
       v-model:active-key="activeTab"
       title="智能体扩展"
       :tabs="extensionTabs"
@@ -30,6 +30,7 @@
 </template>
 
 <script setup>
+import { isHosted } from '@/apis/hosted_transport'
 import { computed, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { useRoute, useRouter } from 'vue-router'

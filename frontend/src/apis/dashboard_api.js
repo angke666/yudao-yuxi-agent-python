@@ -6,6 +6,8 @@ import { apiAdminGet } from './base'
  */
 
 export const dashboardApi = {
+  listSessions: (offset = 0) => apiAdminGet('/api/dashboard/sessions?limit=25&offset=' + offset),
+  sessionDetail: (id) => apiAdminGet('/api/dashboard/sessions/' + encodeURIComponent(id)),
   /**
    * 获取Dashboard基础统计信息
    * @returns {Promise<Object>} - 统计信息

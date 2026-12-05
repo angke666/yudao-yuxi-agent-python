@@ -44,7 +44,8 @@
 
                 <!-- 系统提示词 -->
                 <div v-else-if="value.kind === 'prompt'" class="system-prompt-container">
-                  <div class="system-prompt-display" @click="openSystemPromptModal(key)">
+                  <span v-if="isHosted()">系统提示词由芋道「提示词管理」维护。</span>
+                  <div v-else class="system-prompt-display" @click="openSystemPromptModal(key)">
                     <div
                       class="system-prompt-content"
                       :class="{ 'is-placeholder': !agentConfig[key] }"
@@ -394,6 +395,7 @@
 </template>
 
 <script setup>
+import { isHosted } from '@/apis/hosted_transport'
 import { ref, computed } from 'vue'
 import { AlertTriangle, Check, Plus, Search, RotateCw, RotateCcw, Settings, X } from '@lucide/vue'
 import ModelSelectorComponent from '@/modules/agents/ui/ModelSelectorComponent.vue'

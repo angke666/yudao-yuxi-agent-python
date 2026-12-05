@@ -45,7 +45,7 @@
               <span>MCP 接入</span>
             </a-button>
             <a-button
-              v-if="canManageKnowledgeBase"
+              v-if="granted('knowledge', 'write') && (canManageKnowledgeBase)"
               type="text"
               aria-label="配置知识库"
               title="配置知识库"
@@ -69,7 +69,7 @@
                   ref="uploadActionMenuRef"
                   class="file-action-dropdown"
                 >
-                  <button
+                  <button v-if="granted('knowledge', 'write')"
                     type="button"
                     class="lucide-icon-btn extension-panel-action extension-panel-action-primary"
                     @click="uploadActionMenuOpen = !uploadActionMenuOpen"
@@ -84,11 +84,11 @@
                   </button>
                   <Transition name="file-action-menu">
                     <div v-if="uploadActionMenuOpen" class="file-action-menu">
-                      <button type="button" class="file-action-menu-item" @click="onUploadAction">
+                      <button v-if="granted('knowledge', 'write')" type="button" class="file-action-menu-item" @click="onUploadAction">
                         <Upload :size="14" />
                         <span>上传文件</span>
                       </button>
-                      <button
+                      <button v-if="granted('knowledge', 'write')"
                         type="button"
                         class="file-action-menu-item"
                         @click="onUploadFolderAction"
@@ -96,7 +96,7 @@
                         <FolderUp :size="14" />
                         <span>上传文件夹</span>
                       </button>
-                      <button
+                      <button v-if="granted('knowledge', 'write')"
                         type="button"
                         class="file-action-menu-item"
                         @click="onCreateFolderAction"
@@ -111,7 +111,7 @@
             </div>
             <div class="file-management-status">
               <a-button
-                v-if="hasEmbeddingConfigError"
+                v-if="granted('knowledge', 'write') && (hasEmbeddingConfigError)"
                 type="text"
                 class="embedding-config-trigger"
                 aria-haspopup="dialog"
@@ -224,7 +224,7 @@
     >
       <template #footer>
         <a-button key="close" @click="editModalVisible = false">关闭</a-button>
-        <a-button key="submit" type="primary" :loading="editSaving" @click="handleEditSubmit">
+        <a-button v-if="granted('knowledge', 'write')" key="submit" type="primary" :loading="editSaving" @click="handleEditSubmit">
           保存
         </a-button>
       </template>
@@ -353,6 +353,7 @@
 </template>
 
 <script setup>
+import { granted } from '@/apis/hosted_transport'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useKnowledgeBaseStore } from '@/modules/knowledge/model/knowledgeBase'

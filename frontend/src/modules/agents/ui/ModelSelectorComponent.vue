@@ -173,6 +173,7 @@
 </template>
 
 <script setup>
+import { nativeStorage } from '@/apis/hosted_transport'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import ActionDropdown from '@/shared/ui/ActionDropdown.vue'
@@ -237,13 +238,13 @@ const dropdownOpen = ref(false)
 const modelSearchKeyword = ref('')
 const modelMetadataBySpec = ref({})
 const modelMetadataNoticeDismissed = ref(
-  localStorage.getItem(MODEL_METADATA_NOTICE_DISMISSED_KEY) === 'true'
+  nativeStorage('localStorage').getItem(MODEL_METADATA_NOTICE_DISMISSED_KEY) === 'true'
 )
 let fetchV2ModelsPromise = null
 
 const dismissModelMetadataNotice = () => {
   modelMetadataNoticeDismissed.value = true
-  localStorage.setItem(MODEL_METADATA_NOTICE_DISMISSED_KEY, 'true')
+  nativeStorage('localStorage').setItem(MODEL_METADATA_NOTICE_DISMISSED_KEY, 'true')
 }
 
 const filteredV2Models = computed(() => {

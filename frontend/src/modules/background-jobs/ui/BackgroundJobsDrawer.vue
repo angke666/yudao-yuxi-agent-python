@@ -90,7 +90,7 @@
                 type="text"
                 size="small"
                 danger
-                v-if="canCancel(job)"
+                v-if="granted('jobs', 'write') && (canCancel(job))"
                 @click.stop="handleCancel(job.id)"
               >
                 取消
@@ -99,7 +99,7 @@
                 type="text"
                 size="small"
                 danger
-                v-if="isJobCompleted(job)"
+                v-if="granted('jobs', 'delete') && (isJobCompleted(job))"
                 @click.stop="handleDelete(job.id, job.name)"
               >
                 删除
@@ -119,6 +119,7 @@
 </template>
 
 <script setup>
+import { granted } from '@/apis/hosted_transport'
 import { computed, h, watch, ref } from 'vue'
 import { Modal } from 'ant-design-vue'
 import { useBackgroundJobsStore } from '@/modules/background-jobs/model/jobs'

@@ -1,4 +1,5 @@
 <script setup>
+import { granted } from '@/apis/hosted_transport'
 import { computed, onMounted, ref, watch } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import { Pause, Play, Plus, RefreshCw, Trash2, X, Zap } from '@lucide/vue'
@@ -251,7 +252,7 @@ defineExpose({ beforeLeave: flushAutoSave, loading, saving })
                 :class="{ 'is-spinning': loading }"
               />
             </a-button>
-            <a-button type="primary" class="lucide-icon-btn" @click="openCreate">
+            <a-button v-if="granted('schedules', 'write')" type="primary" class="lucide-icon-btn" @click="openCreate">
               <Plus :size="14" />
               新建任务
             </a-button>
@@ -313,7 +314,7 @@ defineExpose({ beforeLeave: flushAutoSave, loading, saving })
             </span>
             <div class="detail-actions">
               <template v-if="selectedJob">
-                <button
+                <button v-if="granted('schedules', 'write')"
                   type="button"
                   :disabled="Boolean(activeActionId)"
                   @click="runNow(selectedJob)"
@@ -321,7 +322,7 @@ defineExpose({ beforeLeave: flushAutoSave, loading, saving })
                   <Zap :size="15" aria-hidden="true" />
                   立即运行
                 </button>
-                <button
+                <button v-if="granted('schedules', 'write')"
                   type="button"
                   :disabled="Boolean(activeActionId)"
                   @click="toggle(selectedJob)"
@@ -330,7 +331,7 @@ defineExpose({ beforeLeave: flushAutoSave, loading, saving })
                   <Play v-else :size="15" aria-hidden="true" />
                   {{ selectedJob.enabled ? '暂停' : '恢复' }}
                 </button>
-                <button
+                <button v-if="granted('schedules', 'delete')"
                   type="button"
                   class="icon-button danger"
                   aria-label="删除任务"

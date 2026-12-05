@@ -16,12 +16,12 @@
 
     <div class="mcp-connection-actions">
       <a-button-group>
-        <a-button v-if="showCredentialForm" type="primary" :loading="busy" :disabled="!secret" @click="save">保存凭证</a-button>
-        <a-button v-else-if="server.connection_status === 'connected'" :class="{ 'is-tested': result }" :loading="busy" :disabled="!server.enabled" :title="result ? '重新测试连接' : undefined" aria-live="polite" @click="testConnection">
+        <a-button v-if="granted('mcp', 'write') && (showCredentialForm)" type="primary" :loading="busy" :disabled="!secret" @click="save">保存凭证</a-button>
+        <a-button v-else-if="server.connection_status === 'connected'" :class="{ 'is-tested': result }" :loading="busy" :disabled="!granted('mcp', 'write') || (!server.enabled)" :title="result ? '重新测试连接' : undefined" aria-live="polite" @click="testConnection">
           <template #icon><Check v-if="result" :size="14" aria-hidden="true" /><Zap v-else :size="14" aria-hidden="true" /></template>
           {{ result || '测试连接' }}
         </a-button>
-        <a-button v-else-if="!isStatic" type="primary" :loading="busy" :disabled="!server.enabled" @click="connect">授权</a-button>
+        <a-button v-else-if="!isStatic" type="primary" :loading="busy" :disabled="!granted('mcp', 'write') || (!server.enabled)" @click="connect">授权</a-button>
 
         <a-button v-if="editing" :disabled="busy" @click="cancelEdit">取消</a-button>
         <a-dropdown v-else-if="server.connection_status !== 'disconnected'" v-model:open="menuOpen" :trigger="['click']" :disabled="busy" placement="bottomRight">
@@ -30,11 +30,11 @@
           </a-button>
           <template #overlay>
             <a-menu @click="menuOpen = false" @keydown.esc.stop="menuOpen = false">
-              <a-menu-item v-if="server.enabled && server.connection_status === 'connected'" key="replace" @click="isStatic ? (editing = true) : connect()">
+              <a-menu-item v-if="granted('mcp', 'write') && (server.enabled && server.connection_status === 'connected')" key="replace" @click="isStatic ? (editing = true) : connect()">
                 {{ isStatic ? '替换凭证' : '重新授权' }}
               </a-menu-item>
               <a-menu-divider v-if="server.enabled && server.connection_status === 'connected'" />
-              <a-menu-item key="disconnect" danger @click="disconnect">{{ isStatic ? '清除凭证' : '断开连接' }}</a-menu-item>
+              <a-menu-item v-if="granted('mcp', 'delete')" key="disconnect" danger @click="disconnect">{{ isStatic ? '清除凭证' : '断开连接' }}</a-menu-item>
             </a-menu>
           </template>
         </a-dropdown>
@@ -46,6 +46,7 @@
 </template>
 
 <script setup>
+import { granted } from '@/apis/hosted_transport'
 import { computed, ref, watch } from 'vue'
 import { AlertCircle, Check, ChevronDown, Zap } from '@lucide/vue'
 import { mcpApi } from '@/apis/mcp_api'

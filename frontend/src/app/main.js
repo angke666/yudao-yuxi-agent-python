@@ -1,9 +1,11 @@
+import { useInfoStore } from '@/modules/settings/model/info'
+import { setHostBridge, nativeStorage } from '../apis/hosted_transport.js'
 import { createApp, h } from 'vue'
 import { createPinia } from 'pinia'
-import piniaPluginPersistedstate from 'pinia-plugin-persistedstate'
+import { createPersistedState } from 'pinia-plugin-persistedstate'
 
 import App from './App.vue'
-import router from './router/index.js'
+import { createNativeRouter } from './router/index.js'
 
 import Antd, { Spin } from 'ant-design-vue'
 import 'ant-design-vue/dist/reset.css'
@@ -19,18 +21,37 @@ Spin.setDefaultIndicator({
     )
 })
 
-const app = createApp(App)
-const pinia = createPinia()
-pinia.use(piniaPluginPersistedstate)
+export async function mountStudio(target, bridge, entry = '/agent') {
+  setHostBridge(bridge)
+  const router = createNativeRouter()
+  const app = createApp(App)
+  const pinia = createPinia()
+  pinia.use(createPersistedState({ storage: nativeStorage('localStorage') }))
 
-app.use(pinia)
-app.use(router)
-app.use(Antd)
-app.component('a-empty', AntEmpty)
+  app.use(pinia)
+  if (bridge) {
+    router.afterEach((to, _from, failure) => {
+      if (!failure) bridge.location?.(to.fullPath)
+    })
+    await router.replace(entry)
+  }
+  app.use(router)
+  app.use(Antd)
+  app.component('a-empty', AntEmpty)
 
-// 预加载信息配置
-import { useInfoStore } from '@/modules/settings/model/info'
-const infoStore = useInfoStore()
-infoStore.loadInfoConfig()
+  // 预加载信息配置
+  const infoStore = useInfoStore()
+  infoStore.loadInfoConfig()
 
-app.mount('#app')
+  await router.isReady()
+  app.mount(target)
+  return {
+    navigate: (path) => router.replace(path),
+    unmount() {
+      app.unmount()
+      setHostBridge(null)
+    }
+  }
+}
+
+if (import.meta.env.MODE !== 'yudao') void mountStudio('#app', null)

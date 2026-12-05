@@ -119,7 +119,7 @@ def origin(value: str) -> str:
 
 def redirect_uri() -> str:
     """公开站点地址由部署固定，回调路径由代码固定。"""
-    value = get_public_url() + "/api/system/mcp-servers/oauth/callback"
+    value = os.getenv("YUXI_STUDIO_OAUTH_CALLBACK_URL") or get_public_url() + "/api/system/mcp-servers/oauth/callback"
     validate_url(value)
     return value
 

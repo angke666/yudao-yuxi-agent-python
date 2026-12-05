@@ -1,3 +1,4 @@
+import { nativeUrl } from '../../../apis/hosted_transport.js'
 import { computed, nextTick, ref, watch } from 'vue'
 
 const MAX_UPLOAD_CONCURRENCY = 10
@@ -186,7 +187,7 @@ export function useKnowledgeUploadQueue({
 
         const xhr = createXhr()
         task.xhr = xhr
-        xhr.open('POST', getUploadUrl(currentKbId))
+        xhr.open('POST', nativeUrl(getUploadUrl(currentKbId)))
 
         const headers = getAuthHeaders()
         for (const [key, value] of Object.entries(headers)) {

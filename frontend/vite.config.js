@@ -82,6 +82,28 @@ export default defineConfig(({ mode }) => {
   // eslint-disable-next-line no-undef
   const env = loadEnv(mode, process.cwd(), '')
   return {
+    css: mode === 'yudao' ? {postcss:{plugins:[{
+      postcssPlugin:'scope-native-studio',
+      Rule(rule) {
+        if (rule.parent?.type==='atrule' && /keyframes$/i.test(rule.parent.name)) return
+        if (!rule.selector || rule.selector.includes(':where(.native-studio)')) return
+        rule.selectors=rule.selectors.map(selector=>{
+          const root=':where(.native-studio)'
+          return /^(?::root|html|body|#app)(?![\w-])/.test(selector)
+            ? selector.replace(/^(?::root|html|body|#app)(?![\w-])/,root)
+            : root+' '+selector
+        })
+      }
+    }]}} : undefined,
+    base: mode === 'yudao' ? '/yuxi-studio/' : '/',
+    build: mode === 'yudao' ? {
+      manifest: 'studio-manifest.json',
+      rollupOptions: {
+        input: fileURLToPath(new URL('./src/app/main.js', import.meta.url)),
+        preserveEntrySignatures: 'strict',
+        output: { entryFileNames: 'studio.js' }
+      }
+    } : undefined,
     plugins: [vue(), modelMetadataPlugin, pdfjsCmapsPlugin],
     resolve: {
       alias: {

@@ -133,6 +133,10 @@ class AgentRepository:
         result = await self.db.execute(statement)
         return result.scalar_one_or_none()
 
+    async def lock_definition(self, slug: str):
+        statement = select(Agent).where(Agent.slug == slug).with_for_update().execution_options(populate_existing=True)
+        return (await self.db.execute(statement)).scalar_one_or_none()
+
     async def get_visible_by_slug(
         self,
         *,

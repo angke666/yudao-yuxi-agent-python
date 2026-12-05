@@ -207,7 +207,7 @@ const loadPdf = async () => {
     if (seq !== loadSeq) return
     const loadingTask = pdfjs.getDocument({
       url: props.url,
-      cMapUrl: '/assets/pdfjs-cmaps/',
+      cMapUrl: import.meta.env.BASE_URL + 'assets/pdfjs-cmaps/',
       cMapPacked: true
     })
     currentLoadingTask = loadingTask

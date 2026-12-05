@@ -45,7 +45,7 @@
               <template #icon><MoreHorizontal :size="16" /></template> </a-button
           ></template>
           <div role="menu">
-            <button
+            <button v-if="granted('sandbox', 'write')"
               type="button"
               role="menuitem"
               class="config-dropdown-item sandbox-rebuild"
@@ -66,7 +66,7 @@
             {{ formatFileSize(diskUsage.available_bytes) }}</span
           >
           <span v-else class="sandbox-muted">尚未查询</span>
-          <a-button
+          <a-button v-if="granted('sandbox', 'write')"
             class="sandbox-disk-action"
             type="link"
             size="small"
@@ -100,6 +100,7 @@
 </template>
 
 <script setup>
+import { granted } from '@/apis/hosted_transport'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import {

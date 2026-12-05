@@ -16,7 +16,7 @@
             />
           </a-button>
         </a-tooltip>
-        <a-button v-if="userStore.isSuperAdmin" type="primary" @click="handleMcpAdd" class="lucide-icon-btn">
+        <a-button v-if="granted('mcp', 'write') && (userStore.isSuperAdmin)" type="primary" @click="handleMcpAdd" class="lucide-icon-btn">
           <Plus :size="14" />
           <span>新增服务</span>
         </a-button>
@@ -49,7 +49,7 @@
             @click="handleCardClick(server)"
           >
             <template v-if="server.can_manage" #actions>
-              <button
+              <button v-if="granted('mcp', 'write')"
                 type="button"
                 class="mcp-enabled-action"
                 :class="{ enabled: !!server.enabled }"
@@ -130,6 +130,7 @@
 </template>
 
 <script setup>
+import { granted } from '@/apis/hosted_transport'
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'

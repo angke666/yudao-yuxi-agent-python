@@ -15,14 +15,14 @@
               :class="{ 'is-spinning': loading }"
             />
           </a-button>
-          <a-button
+          <a-button v-if="granted('skills', 'delete')"
             @click="isBatchDeleteMode = true"
             :disabled="loading || importing || filteredDeletableSkills.length === 0"
             class="lucide-icon-btn"
           >
             <span>批量管理</span>
           </a-button>
-          <a-button
+          <a-button v-if="granted('skills', 'write')"
             @click="handleOpenRemoteInstall"
             :disabled="loading || importing"
             class="lucide-icon-btn"
@@ -47,7 +47,7 @@
           <a-button size="small" type="link" @click="handleBatchSelectAll">全选</a-button>
           <a-button size="small" type="link" @click="handleBatchSelectInvert">反选</a-button>
           <a-button size="small" type="link" @click="handleBatchSelectNone">清空</a-button>
-          <a-button
+          <a-button v-if="granted('skills', 'delete')"
             type="primary"
             danger
             :disabled="selectedCardSlugs.length === 0"
@@ -56,7 +56,7 @@
           >
             批量删除 ({{ selectedCardSlugs.length }})
           </a-button>
-          <a-button :disabled="loading" @click="exitBatchDeleteMode">退出管理</a-button>
+          <a-button v-if="granted('skills', 'delete')" :disabled="loading" @click="exitBatchDeleteMode">退出管理</a-button>
         </template>
       </template>
     </PageShoulder>
@@ -127,7 +127,7 @@
               >
                 <template #actions>
                   <button
-                    v-if="skill.sourceScope !== 'personal'"
+                    v-if="granted('skills', 'write') && (skill.sourceScope !== 'personal')"
                     type="button"
                     class="skill-enabled-action"
                     :class="{ enabled: skill.enabled !== false }"
@@ -208,7 +208,7 @@
         <div class="skill-preview-footer">
           <div class="skill-preview-footer-left">
             <a-button
-              v-if="canDeletePreviewSkill"
+              v-if="granted('skills', 'delete') && (canDeletePreviewSkill)"
               danger
               :loading="deletingPreviewSkill"
               @click="confirmDeletePreviewSkill"
@@ -487,7 +487,7 @@
         <span class="modal-footer-summary">{{ remoteSelectionSummary }}</span>
         <div class="modal-footer-buttons">
           <a-button @click="closeInstallFlow">取消</a-button>
-          <a-button
+          <a-button v-if="granted('skills', 'write')"
             type="primary"
             :disabled="
               activeTab === 'repo'
@@ -505,6 +505,8 @@
 </template>
 
 <script setup>
+import { granted } from '@/apis/hosted_transport'
+import { nativeStorage } from '@/apis/hosted_transport'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'
@@ -1142,7 +1144,7 @@ const rememberRemoteSource = (source) => {
     history = history.slice(0, 10)
   }
   repoHistory.value = history
-  localStorage.setItem('yuxi_remote_repo_history', JSON.stringify(history))
+  nativeStorage('localStorage').setItem('yuxi_remote_repo_history', JSON.stringify(history))
 }
 
 const handleListRemoteSkills = async () => {
@@ -1177,7 +1179,7 @@ const handleListRemoteSkills = async () => {
 
 const loadHistory = () => {
   try {
-    const raw = localStorage.getItem('yuxi_remote_repo_history')
+    const raw = nativeStorage('localStorage').getItem('yuxi_remote_repo_history')
     if (raw) {
       repoHistory.value = JSON.parse(raw)
     }
@@ -1188,12 +1190,12 @@ const loadHistory = () => {
 
 const deleteHistoryItem = (item) => {
   repoHistory.value = repoHistory.value.filter((h) => h !== item)
-  localStorage.setItem('yuxi_remote_repo_history', JSON.stringify(repoHistory.value))
+  nativeStorage('localStorage').setItem('yuxi_remote_repo_history', JSON.stringify(repoHistory.value))
 }
 
 const clearAllHistory = () => {
   repoHistory.value = []
-  localStorage.removeItem('yuxi_remote_repo_history')
+  nativeStorage('localStorage').removeItem('yuxi_remote_repo_history')
   message.success('历史记录已清空')
 }
 

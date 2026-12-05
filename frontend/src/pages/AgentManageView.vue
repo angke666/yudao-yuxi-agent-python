@@ -1,4 +1,5 @@
 <script setup>
+import { isHosted } from '@/apis/hosted_transport'
 import { computed, ref, watch } from 'vue'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 
@@ -71,7 +72,7 @@ onBeforeRouteUpdate((to) => canChangeTab(normalizeTab(to.query.tab)))
 
 <template>
   <div class="agent-manage-view">
-    <PageHeader
+    <PageHeader v-if="!isHosted()"
       :active-key="activeTab"
       title="智能体管理"
       :tabs="modelManageTabs"
@@ -97,7 +98,7 @@ onBeforeRouteUpdate((to) => canChangeTab(normalizeTab(to.query.tab)))
     </PageHeader>
 
     <div class="agent-manage-content">
-      <div v-show="activeTab === 'agents'" class="tab-panel">
+      <div v-if="activeTab === 'agents' || !isHosted()" v-show="activeTab === 'agents'" class="tab-panel">
         <AgentManagePanel ref="agentPanelRef" :focus-agent="String(route.query.agent || '')" />
       </div>
       <div v-if="userStore.isAdmin && activeTab === 'providers'" class="tab-panel">

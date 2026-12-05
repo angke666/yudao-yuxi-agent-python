@@ -1,3 +1,4 @@
+import { nativeStorage } from './hosted_transport.js'
 let apiAuthContext = {
   getToken: readStoredToken,
   isAdmin: () => false,
@@ -7,12 +8,12 @@ let apiAuthContext = {
 
 function readStoredToken() {
   if (typeof globalThis === 'undefined' || !globalThis.localStorage) return ''
-  return globalThis.localStorage.getItem('user_token') || ''
+  return nativeStorage('localStorage').getItem('user_token') || ''
 }
 
 function clearStoredToken() {
   if (typeof globalThis !== 'undefined' && globalThis.localStorage) {
-    globalThis.localStorage.removeItem('user_token')
+    nativeStorage('localStorage').removeItem('user_token')
   }
 }
 

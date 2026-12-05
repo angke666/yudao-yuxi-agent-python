@@ -16,14 +16,14 @@
         >
           <template #icon><RefreshCw :size="16" :class="{ 'yuxi-rotate': loading }" /></template>
         </a-button>
-        <a-button
+        <a-button v-if="granted('sandbox', 'write')"
           :loading="verifying"
           :disabled="loading || saving || hasUnsavedChanges || !savedEnvKeys.length"
           @click="verifyAgentEnv"
         >
           验证配置
         </a-button>
-        <a-button type="primary" :loading="saving" :disabled="loading" @click="saveAgentEnv">
+        <a-button v-if="granted('sandbox', 'write')" type="primary" :loading="saving" :disabled="loading" @click="saveAgentEnv">
           保存配置
         </a-button>
       </div>
@@ -63,6 +63,7 @@
 </template>
 
 <script setup>
+import { granted } from '@/apis/hosted_transport'
 import { computed, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { Info, RefreshCw } from '@lucide/vue'

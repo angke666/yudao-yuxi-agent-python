@@ -1,3 +1,4 @@
+import { nativeFetch } from './hosted_transport'
 import {
   assertApiAdminPermission,
   assertApiSuperAdminPermission,
@@ -159,7 +160,7 @@ export async function apiRequest(url, options = {}, requiresAuth = true, respons
     }
 
     // 发送请求
-    const response = await fetch(url, requestOptions)
+    const response = await nativeFetch(url, requestOptions)
 
     // 处理API返回的错误
     if (!response.ok) {

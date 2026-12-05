@@ -1,8 +1,9 @@
 """智能体定义、后端与专属 Skill 路由。"""
 
 from typing import Literal
+import hashlib
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +21,7 @@ from yuxi.modules.agents.services.definitions import (
     ensure_default_agent_definition,
     get_agent_definition_by_slug,
     get_visible_agent_definition,
+    lock_agent_definition,
     list_visible_agent_definitions,
     serialize_agent_definition,
     set_default_agent_definition,
@@ -110,8 +112,11 @@ async def get_default_agent(current_user: User = Depends(get_required_user), db:
 
 
 @agent_router.post("")
-async def create_agent(payload: AgentCreate, current_user: User = Depends(get_required_user), db: AsyncSession = Depends(get_db)):
+async def create_agent(
+    payload: AgentCreate, current_user: User = Depends(get_required_user), db: AsyncSession = Depends(get_db), request: Request = None
+):
     """创建定义与 Context，保留 JSON 创建契约。"""
+    check_prompt_change(request, payload.config_json, {})
     return await _create_agent_response(db, current_user, payload)
 
 
@@ -121,12 +126,14 @@ async def create_agent_with_skill(
     file: UploadFile = File(...),
     current_user: User = Depends(get_required_user),
     db: AsyncSession = Depends(get_db),
+    request: Request = None,
 ):
     """附带单 Skill ZIP 的创建入口，共用 JSON 模型和创建事务。"""
     try:
         payload = AgentCreate.model_validate_json(agent)
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail="智能体创建参数无效") from exc
+    check_prompt_change(request, payload.config_json, {})
     if not (file.filename or "").lower().endswith(".zip"):
         raise HTTPException(status_code=422, detail="请上传 Skill ZIP 文件")
     try:
@@ -151,6 +158,7 @@ async def update_agent(
     payload: AgentUpdate,
     current_user: User = Depends(get_required_user),
     db: AsyncSession = Depends(get_db),
+    request: Request = None,
 ):
     """更新可管理的智能体定义。"""
     agent_slug = agent_id  # 兼容既有路径参数名；这里实际是 Agent.slug。
@@ -160,6 +168,7 @@ async def update_agent(
     if not user_can_manage_agent(current_user, item):
         raise HTTPException(status_code=403, detail="不能编辑非自己创建的智能体")
 
+    check_prompt_change(request, payload.config_json, item.config_json, existing=True)
     try:
         updated = await update_agent_definition(
             db,
@@ -308,3 +317,54 @@ async def _create_agent_response(db, user, payload, *, skill_upload=None):
         detail = {"code": "agent_creation_invalid", "message": str(exc).splitlines()[0]}
         raise HTTPException(status_code=422, detail=detail) from exc
     return {"agent": await _serialize_agent(db, item, user, include_configurable_items=True)}
+
+
+def prompt_text(config):
+    return ((config or {}).get("context") or {}).get("system_prompt") or ""
+
+
+def check_prompt_change(request, patch, stored, *, existing=False):
+    if request is None or getattr(request.state, "studio_employee_id", None) is None:
+        return
+    if not existing and getattr(request.state, "studio_prompt_write", False):
+        return
+    context = patch.get("context") if isinstance(patch, dict) else None
+    if isinstance(context, dict) and "system_prompt" in context:
+        if prompt_text(patch) != prompt_text(stored):
+            if existing and getattr(request.state, "studio_prompt_write", False):
+                raise HTTPException(409, "请在提示词管理中按最新版本保存")
+            raise HTTPException(403, "没有修改系统提示词的芋道权限")
+        # Preserve concurrent prompt edits when the form echoes an unchanged field.
+        context.pop("system_prompt")
+
+
+def prompt_view(agent):
+    value = prompt_text(agent.config_json)
+    return {"slug": agent.slug, "text": value, "revision": hashlib.sha256(value.encode()).hexdigest()}
+
+
+class SystemPromptEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str
+    revision: str
+
+
+@agent_router.get("/{agent_id}/prompt")
+async def read_system_prompt(agent_id: str, current_user: User = Depends(get_required_user), db: AsyncSession = Depends(get_db)):
+    agent = await get_visible_agent_definition(db, user=current_user, slug=agent_id)
+    if not agent:
+        raise HTTPException(404, "智能体不可见")
+    return {**prompt_view(agent), "editable": user_can_manage_agent(current_user, agent) and not is_builtin_agent(agent)}
+
+
+@agent_router.patch("/{agent_id}/prompt")
+async def edit_system_prompt(
+    agent_id: str, body: SystemPromptEdit, current_user: User = Depends(get_required_user), db: AsyncSession = Depends(get_db)
+):
+    agent = await lock_agent_definition(db, agent_id)
+    if not agent or not user_can_manage_agent(current_user, agent) or is_builtin_agent(agent):
+        raise HTTPException(403, "无权修改这个智能体的提示词")
+    if prompt_view(agent)["revision"] != body.revision:
+        raise HTTPException(409, "提示词已被其他人更新，请重新读取")
+    updated = await update_agent_definition(db, agent, updater=current_user, config_json={"context": {"system_prompt": body.text}})
+    return prompt_view(updated)

@@ -1,3 +1,4 @@
+import { nativeFetch } from './hosted_transport'
 import { apiGet, apiPost, apiDelete, apiPut, apiRequest } from './base'
 import { getApiAuthHeaders } from './auth_context'
 
@@ -29,6 +30,8 @@ export const agentApi = {
    * @returns {Promise} - 智能体列表
    */
   getAgents: () => apiGet('/api/agent'),
+  getSystemPrompt: id => apiGet('/api/agent/'+encodeURIComponent(id)+'/prompt'),
+  saveSystemPrompt: (id,text,revision) => apiRequest('/api/agent/'+encodeURIComponent(id)+'/prompt', {method:'PATCH',body:JSON.stringify({text,revision}),headers:{'Content-Type':'application/json'}}),
 
   getAgentBoundSkill: (slug) => apiGet(`/api/agent/${encodeURIComponent(slug)}/self-skill`),
 
@@ -213,7 +216,7 @@ export const agentApi = {
       ...getApiAuthHeaders()
     }
     if (afterCursor) headers['Last-Event-ID'] = afterCursor
-    return fetch(`/api/v1/agents/sessions/${threadId}/events`, {
+    return nativeFetch(`/api/v1/agents/sessions/${threadId}/events`, {
       method: 'GET',
       headers,
       signal

@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuxi.infrastructure.postgres.manager import pg_manager
 from yuxi.modules.identity.models import APIKey, User
+from yuxi.modules.identity.services.studio_identity import resolve_studio_principal
 from yuxi.modules.identity.security import AuthUtils
 from yuxi.modules.identity.services.public_auth import verify_api_key
 from yuxi.modules.knowledge.mcp import KNOWLEDGE_MCP_PATH
@@ -40,6 +41,9 @@ async def get_current_user(
         detail="无效的凭证",
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+    if authorization and authorization.startswith("YudaoStudio "):
+        return await resolve_studio_principal(request, authorization.removeprefix("YudaoStudio "), db)
 
     if authorization is None or not authorization.startswith("Bearer "):
         return None

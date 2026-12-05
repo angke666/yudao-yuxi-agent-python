@@ -1,4 +1,6 @@
-import { createRouter, createWebHistory } from 'vue-router'
+import { nativeStorage } from '../../apis/hosted_transport.js'
+import { hostContext, featureFor } from '../../apis/hosted_transport.js'
+import { createRouter, createWebHistory, createMemoryHistory } from 'vue-router'
 import BlankLayout from '@/app/layouts/BlankLayout.vue'
 import { useUserStore } from '@/modules/identity/model/user'
 import { sanitizeRedirect } from '@/modules/identity/model/oidcAutoStart'
@@ -14,8 +16,9 @@ const sessionRouteProps = (route) => ({
   projectId: typeof route.query.project_id === 'string' ? route.query.project_id : ''
 })
 
+export function createNativeRouter() {
 const router = createRouter({
-  history: createWebHistory(import.meta.env.BASE_URL),
+  history: import.meta.env.MODE === 'yudao' ? createMemoryHistory() : createWebHistory(import.meta.env.BASE_URL),
   routes: [
     {
       path: '/',
@@ -51,7 +54,7 @@ const router = createRouter({
     {
       path: '/agent',
       name: 'AgentMain',
-      component: AppLayout,
+      component: import.meta.env.MODE === 'yudao' ? () => import('@/app/layouts/HostedLayout.vue') : AppLayout,
       children: [
         {
           path: '',
@@ -72,7 +75,7 @@ const router = createRouter({
     {
       path: '/workspace',
       name: 'workspace',
-      component: AppLayout,
+      component: import.meta.env.MODE === 'yudao' ? () => import('@/app/layouts/HostedLayout.vue') : AppLayout,
       children: [
         {
           path: '',
@@ -85,7 +88,7 @@ const router = createRouter({
     {
       path: '/dashboard',
       name: 'dashboard',
-      component: AppLayout,
+      component: import.meta.env.MODE === 'yudao' ? () => import('@/app/layouts/HostedLayout.vue') : AppLayout,
       children: [
         {
           path: '',
@@ -98,7 +101,7 @@ const router = createRouter({
     {
       path: '/agent-manage',
       name: 'agent-manage',
-      component: AppLayout,
+      component: import.meta.env.MODE === 'yudao' ? () => import('@/app/layouts/HostedLayout.vue') : AppLayout,
       children: [
         {
           path: '',
@@ -111,7 +114,7 @@ const router = createRouter({
     {
       path: '/extensions',
       name: 'extensions',
-      component: AppLayout,
+      component: import.meta.env.MODE === 'yudao' ? () => import('@/app/layouts/HostedLayout.vue') : AppLayout,
       children: [
         {
           path: '',
@@ -165,6 +168,10 @@ const router = createRouter({
         }
       ]
     },
+    ...(import.meta.env.MODE === 'yudao' ? [{
+      path: '/station/:section', name: 'HostedPanel',
+      component: () => import('@/pages/HostedPanel.vue'), meta:{requiresAuth:true}
+    }] : []),
     {
       path: '/:pathMatch(.*)*',
       name: 'NotFound',
@@ -175,6 +182,15 @@ const router = createRouter({
 })
 
 // 全局前置守卫
+router.beforeEach(to => {
+  const host=hostContext()
+  if(!host) return true
+  const section=featureFor(to)
+  if(section===host.section) return true
+  if(section) void host.navigate(section,to.fullPath)
+  return false
+})
+
 router.beforeEach(async (to) => {
   // 检查路由是否需要认证
   const requiresAuth = to.matched.some((record) => record.meta.requiresAuth === true)
@@ -201,7 +217,7 @@ router.beforeEach(async (to) => {
   // 如果路由需要认证但用户未登录
   if (requiresAuth && !isLoggedIn) {
     // 保存尝试访问的路径，登录后跳转
-    sessionStorage.setItem('redirect', to.fullPath)
+    nativeStorage('sessionStorage').setItem('redirect', to.fullPath)
     return '/login'
   }
 
@@ -219,4 +235,5 @@ router.beforeEach(async (to) => {
   return true
 })
 
-export default router
+return router
+}

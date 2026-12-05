@@ -1,4 +1,5 @@
 <script setup>
+import { hostContext } from '@/apis/hosted_transport'
 import { onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { setLucideProps } from '@lucide/vue'
@@ -48,7 +49,7 @@ onUnmounted(() => {
 })
 </script>
 <template>
-  <a-config-provider :theme="themeStore.currentTheme" :locale="zhCN" :render-empty="renderEmpty">
+  <a-config-provider :get-popup-container="hostContext() ? (() => hostContext()?.element || document.body) : undefined" :theme="themeStore.currentTheme" :locale="zhCN" :render-empty="renderEmpty">
     <router-view v-slot="{ Component }">
       <component :is="Component" v-if="Component" />
       <main v-if="!Component && !failedRoute" class="route-loading">

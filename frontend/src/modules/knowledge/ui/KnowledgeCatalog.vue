@@ -25,7 +25,7 @@
         </a-select>
       </template>
       <template #actions>
-        <a-button
+        <a-button v-if="granted('knowledge', 'write')"
           type="primary"
           class="lucide-icon-btn"
           :disabled="!kbTypes.length"
@@ -55,7 +55,7 @@
       :icon="getKbTypeIcon('milvus')"
     >
       <template #actions>
-        <a-button
+        <a-button v-if="granted('knowledge', 'write')"
           type="primary"
           size="large"
           class="lucide-icon-btn"
@@ -118,6 +118,7 @@
 </template>
 
 <script setup>
+import { granted } from '@/apis/hosted_transport'
 import { ref, onMounted, reactive, watch, computed } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { storeToRefs } from 'pinia'

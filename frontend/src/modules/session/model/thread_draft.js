@@ -1,3 +1,4 @@
+import { nativeStorage } from '../../../apis/hosted_transport.js'
 /**
  * 对话输入框草稿的本地存储与线程切换管理。
  *
@@ -16,7 +17,7 @@ export const DRAFT_THREAD_ID = '__draft__'
  *
  * @param {Storage} storage 可注入的存储实现，默认使用全局 localStorage
  */
-export const createThreadDraftStore = (storage = globalThis.localStorage) => {
+export const createThreadDraftStore = (storage = nativeStorage('localStorage')) => {
   const keyOf = (threadId) => `${STORAGE_KEY_PREFIX}${threadId}`
 
   return {
@@ -50,7 +51,11 @@ export const createThreadDraftStore = (storage = globalThis.localStorage) => {
 }
 
 // 线程列表清理和当前编辑器共享同一个存储 Owner。
-export const threadDraftStore = createThreadDraftStore()
+export const threadDraftStore = {
+  read: (id) => createThreadDraftStore().read(id),
+  write: (id,text) => createThreadDraftStore().write(id,text),
+  remove: (id) => createThreadDraftStore().remove(id)
+}
 
 /** 暂存入口文本，跨登录返回后只向新会话追加一次。 */
 export function createEntryDraftHandoff(storage = globalThis.sessionStorage) {

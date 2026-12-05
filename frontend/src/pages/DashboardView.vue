@@ -1,6 +1,6 @@
 <template>
   <div class="dashboard-container">
-    <PageHeader
+    <PageHeader v-if="!isHosted()"
       v-model:active-key="activeTab"
       title="数据总览"
       :tabs="dashboardTabs"
@@ -63,7 +63,7 @@
     />
 
     <div v-if="overviewActivated" v-show="activeTab === 'overview'" class="dashboard-grid">
-      <CallStatsComponent ref="callStatsRef" />
+      <CallStatsComponent v-if="!isHosted()" ref="callStatsRef" />
       <div class="grid-item user-stats">
         <UserStatsComponent
           :user-stats="allStatsData?.users"
@@ -71,7 +71,7 @@
           ref="userStatsRef"
         />
       </div>
-      <ConversationDistributionCard />
+      <ConversationDistributionCard v-if="!isHosted()" />
       <div class="grid-item tool-stats">
         <ToolStatsComponent
           :tool-stats="allStatsData?.tools"
@@ -92,6 +92,7 @@
 </template>
 
 <script setup>
+import { isHosted } from '@/apis/hosted_transport'
 import { computed, inject, ref, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { message } from 'ant-design-vue'

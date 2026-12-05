@@ -1,5 +1,7 @@
 # yudao-yuxi-agent-python
 
+本项目的自有集成代码采用 [MIT 许可](LICENSE)。上游版权声明随源码保留；第三方依赖按各自许可使用。
+
 基于 Yuxi 的 Python Agent 引擎工程。Java 接入服务通过 Yuxi API 发起运行，worker 执行知识检索和工具调用。
 
 ![Yuxi：可私有部署的多租户知识智能体平台](https://oss-img.xerrors.cn/posts/2026/08/20260818-151118-mac-1787037059154-8c08f48c.png)

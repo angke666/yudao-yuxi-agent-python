@@ -1,4 +1,5 @@
 <script setup>
+import { granted } from '@/apis/hosted_transport'
 import { computed, onMounted, ref, watch } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import { Plus, RefreshCw, Trash2, SquarePen, Bot, ChevronRight } from '@lucide/vue'
@@ -181,7 +182,7 @@ defineExpose({
             :class="{ 'is-spinning': agentLoading }"
           />
         </a-button>
-        <a-button type="primary" class="lucide-icon-btn" @click="openCreateAgentModal">
+        <a-button v-if="granted('agents','write')" type="primary" class="lucide-icon-btn" @click="openCreateAgentModal">
           <Plus :size="14" />
           新增智能体
         </a-button>
@@ -220,7 +221,7 @@ defineExpose({
             :default-icon="Bot"
             :tags="[{ name: getAgentShareLabel(agent), color: 'gray' }]"
             class="config-card agent-card"
-            @click="canManageAgent(agent) && openEditAgentModal(agent)"
+            @click="granted('agents','write') && canManageAgent(agent) && openEditAgentModal(agent)"
           >
             <template #icon>
               <FallbackAvatar
@@ -237,14 +238,14 @@ defineExpose({
 
             <template v-if="canManageAgent(agent)" #card-more-action-corner>
               <a-menu>
-                <a-menu-item key="edit" @click.stop="openEditAgentModal(agent)">
+                <a-menu-item v-if="granted('agents','write')" key="edit" @click.stop="openEditAgentModal(agent)">
                   <span class="lucide-menu-item">
                     <SquarePen :size="14" />
                     <span>编辑智能体</span>
                   </span>
                 </a-menu-item>
                 <a-menu-item
-                  key="delete"
+                  v-show="granted('agents','delete')" key="delete"
                   :disabled="isBuiltinAgent(agent)"
                   :danger="!isBuiltinAgent(agent)"
                   @click.stop="deleteAgent(agent)"
@@ -263,7 +264,7 @@ defineExpose({
                 type="text"
                 size="small"
                 class="agent-chat-entry"
-                @click.stop="openAgentChat(agent)"
+                v-show="granted('chat')" @click.stop="openAgentChat(agent)"
               >
                 去对话
                 <ChevronRight :size="14" />
