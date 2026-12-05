@@ -227,3 +227,76 @@ async def test_readiness_cache_is_single_flight_and_returns_independent_payloads
 
     assert calls == {"postgres": 1, "redis": 1}
     assert cached["checks"]["postgres"]["status"] == "ok"
+
+
+async def test_live_vector_failure_overrides_successful_startup(monkeypatch):
+    """已经启动成功的知识组件在向量库离线时必须拒绝接流量。"""
+
+    async def ok():
+        return None
+
+    async def offline():
+        raise ConnectionError("private authentication context")
+
+    async def delayed():
+        return {"status": "warning", "active": 1, "oldest_seconds": 181, "threshold_seconds": 180}
+
+    for name in ("_probe_postgres", "_probe_redis"):
+        monkeypatch.setattr(readiness_service, name, ok)
+    monkeypatch.setattr(readiness_service, "_probe_milvus", offline)
+    monkeypatch.setattr(readiness_service, "_index_backlog", delayed)
+    required = {"knowledge_base": {"status": "ok", "required": True}}
+    result = await readiness_service.get_readiness(startup_complete=True, startup_components=required)
+    assert result["status"] == "not_ready" and result["degraded"]
+    assert result["checks"]["milvus"] == {"status": "error", "code": "ConnectionError"}
+    assert result["signals"]["knowledge_index"]["oldest_seconds"] == 181
+    monkeypatch.setattr(readiness_service, "_readiness_cache", None)
+    monkeypatch.setattr(readiness_service, "_probe_milvus", ok)
+    result = await readiness_service.get_readiness(startup_complete=True, startup_components=required)
+    assert result["status"] == "ready" and result["degraded"]
+    result = await readiness_service.get_readiness(
+        startup_complete=True, startup_components={"knowledge_base": {"status": "disabled", "required": False}}
+    )
+    assert result["status"] == "ready" and not result["degraded"] and "milvus" not in result["checks"]
+
+
+@pytest.mark.parametrize(
+    "dbs,existing,collection_code,valid",
+    [([], False, 0, True), ([], True, 0, False), (["test"], True, 800, False), (["test"], True, 0, True)],
+)
+async def test_probe_uses_configured_database_and_application_status(monkeypatch, dbs, existing, collection_code, valid):
+    """区分尚无资源的首次启动、业务库丢失及 HTTP 200 携带的 Milvus 错误。"""
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    client = httpx.AsyncClient
+    paths = []
+
+    def reply(request):
+        paths.append(request.url.path)
+        assert request.headers["Authorization"] == "Bearer test-token"
+        if request.url.path.endswith("/databases/list"):
+            return httpx.Response(200, json={"code": 0, "data": dbs})
+        assert request.url.path.endswith("/collections/list")
+        import json
+
+        assert json.loads(request.content) == {"dbName": "test"}
+        return httpx.Response(200, json={"code": collection_code, "data": []})
+
+    @asynccontextmanager
+    async def database():
+        yield AsyncMock(scalar=AsyncMock(return_value=existing))
+
+    monkeypatch.setenv("MILVUS_URI", "http://vector.invalid")
+    monkeypatch.setenv("MILVUS_DB", "test")
+    monkeypatch.setenv("MILVUS_TOKEN", "test-token")
+    monkeypatch.setattr(readiness_service.pg_manager, "get_async_session_context", database)
+    monkeypatch.setattr(readiness_service.httpx, "AsyncClient", lambda **kwargs: client(transport=httpx.MockTransport(reply), **kwargs))
+    if valid:
+        await readiness_service._probe_milvus()
+    else:
+        with pytest.raises(RuntimeError):
+            await readiness_service._probe_milvus()
+    assert len(paths) == (2 if dbs else 1)

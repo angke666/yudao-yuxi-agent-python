@@ -19,7 +19,7 @@
 
 ## 1. 准备生产配置
 
-先按[下载代码](../intro/quick-start.md#_1-下载代码)获取 `v0.8.0` 源码，后续命令均在仓库根目录执行。该版本面向全新部署。
+按集成仓库的版本清单检出对应的 Python 发行提交，后续命令均在仓库根目录执行。该版本面向全新部署。
 
 Linux/macOS 可以使用初始化脚本准备 `.env.prod`。默认使用 Container；先构建固定的沙盒镜像，再通过安全环境注入模型 Key。首次部署使用空状态目录和独立项目名：
 
@@ -81,8 +81,9 @@ openssl rand -hex 32
 开发配置的容器环境文件默认为 `.env`，生产配置默认为 `.env.prod`。使用其他文件时，同时指定 `YUXI_ENV_FILE` 和 `--env-file`，让容器注入与 Compose 插值读取同一份配置：
 
 ```bash
-YUXI_ENV_FILE=.env.staging docker compose --env-file .env.staging -f docker-compose.prod.yml --profile container config --quiet
-YUXI_ENV_FILE=.env.staging docker compose --env-file .env.staging -f docker-compose.prod.yml --profile container up -d --build
+export YUXI_ENGINE_IMAGE='registry.example.com/team/yuxi@sha256:<实际的64位十六进制摘要>'
+YUXI_ENV_FILE=.env.staging scripts/release_engine.sh --profile container config --quiet
+YUXI_ENV_FILE=.env.staging scripts/release_engine.sh --profile container up -d --no-build
 ```
 
 同机并行部署时，在各自的环境文件中设置不同的 `COMPOSE_PROJECT_NAME` 和 `YUXI_STATE_DIR`；项目名隔离应用容器、镜像与 Compose 网络，数据目录隔离持久文件。Cube 用户 VM 的引用保存在各自 PostgreSQL，节点共享路径需要另行隔离；Compose 项目名不会创建隔离的执行节点或共享挂载。默认数据目录为 `./docker/volumes`，同一目录只允许一套运行中的环境写入。已有部署更换项目名前，先停止接收任务、等待 Run 和命令清理并核对原执行环境，再用旧配置执行 `docker compose down`（保留数据，不加 `-v`），用新配置启动；复用数据时保持状态目录、节点挂载、实例身份和密钥不变。
@@ -93,12 +94,21 @@ MinIO 将同一宿主数据目录挂载到容器 `/data`，Neo4j 将日志目录
 
 ## 2. 首次启动
 
-构建应用与存储初始化镜像，再启动完整拓扑：
+### 固定 API 和 worker 的发行版本
+
+从干净的发行提交构建一次 Python 镜像，构建时传入 `--build-arg VCS_REF="$(git rev-parse HEAD)"`。将镜像推送至自己的镜像仓库，记录仓库返回的 manifest digest。API、worker、app-init 与 Container 沙箱 runner 共用该镜像。生产发布使用下面的固定镜像入口；需要额外的 Compose 配置时将 `-f` 放在子命令前。
 
 ```bash
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container build api frontend minio storage-init
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container up -d --no-build
+export YUXI_ENGINE_IMAGE='registry.example.com/team/yuxi@sha256:<实际的64位十六进制摘要>'
+scripts/release_engine.sh --profile container pull api worker app-init sandbox-runner
+scripts/release_engine.sh --profile container build frontend minio storage-init
+scripts/release_engine.sh --profile container up -d --no-build --wait
+python3 scripts/check_engine_release.py $(scripts/release_engine.sh --profile container ps -q api worker)
 ```
+
+已有部署先停止接收新任务，等活动任务完成，再按“应用初始化”中的停服务、运行 app-init 和启动顺序执行；各步用同一 `scripts/release_engine.sh` 代替基础 Compose 前缀。校验脚本检查 checkout 提交、OCI revision 标签、容器实际镜像 ID、Python 文件内容与覆盖源码的挂载。注册名相同的标签不能代替上述检查。
+
+知识能力开启时，`/api/system/ready` 实时检查 Milvus。值班监控应对 HTTP 503 或 `signals.knowledge_index.status` 为 warning/error 建立告警。默认最长活动索引作业年龄为 180 秒触发提醒，可通过 `KNOWLEDGE_INDEX_BACKLOG_WARN_SECONDS` 调整。该信号包括显式索引与要求自动索引的导入任务；打开“后台作业”定位具体任务。长期积压仍允许 API 提供其他业务服务。
 
 Compose 自动创建缺失的挂载目录，`storage-init` 在无网络、无平台凭据的轻量容器中设置以下挂载根的权限。API、worker 与 Milvus 必须等待其退出码为 0 才启动；初始化失败时，先检查目录是否只读、宿主文件系统是否允许修改属主，以及部署使用的 UID 映射。
 
@@ -114,7 +124,7 @@ API、Web 与 MinIO 的项目文件在构建时明确权限：源码和配置归
 需要自托管 MinerU 时，再启用 `all` profile；云端与自托管服务配置见[文档处理与 OCR](./document-processing.md)：
 
 ```bash
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container --profile all up -d --build
+scripts/release_engine.sh --profile container --profile all up -d --no-build
 ```
 
 `app-init` 以 UID/GID 1000 运行，等待 PostgreSQL 健康与 `storage-init` 成功后，在数据库锁内完成 Schema 和共享内容初始化。它为确认空库建立 business 版本 2 与 knowledge 版本 2 基线，包含当前表、索引、约束和 LangGraph checkpoint 表；当前版本跳过建表，其他版本不匹配会明确失败。随后同步系统配置定义、内置模型供应商、Agent、MCP 和 Skill 来源文件，API 与 worker 等待全部步骤成功。应用启动不自动迁移历史数据。[版本 1 基线决定](../develop-guides/decisions/implemented/2026-10-19-schema-baseline-one.md)说明编号重置的背景；编号重置不代表旧库已完成结构变更，历史 `1/1` 标记也不能作为结构完整的证明。
@@ -124,7 +134,7 @@ docker compose --env-file .env.prod -f docker-compose.prod.yml --profile contain
 知识库默认开启。需要停用知识库时，在同一项目叠加关闭配置；PostgreSQL、Redis、MinIO、代码和数据保持原位：
 
 ```bash
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container -f docker-compose.no-knowledge.yml up -d --no-build
+scripts/release_engine.sh --profile container -f docker-compose.no-knowledge.yml up -d --no-build
 ```
 
 开发环境使用 `docker compose --profile container -f docker-compose.yml -f docker-compose.no-knowledge.yml up -d`。关闭配置将 Milvus、etcd、Neo4j 的副本数设为 0，并为 API、worker 和初始化器设置 `YUXI_KNOWLEDGE_ENABLED=false`。同项目已有的三个容器也会停止，无需删除数据卷。切换前停止提交知识库任务，并等待正在执行的任务结束；意外中断的任务仍按已有租约恢复规则收敛，尚未执行的知识库任务和投影清理意图保留，重新开启后继续处理。
@@ -134,7 +144,7 @@ docker compose --env-file .env.prod -f docker-compose.prod.yml --profile contain
 重新开启时使用原有完整命令，不叠加关闭配置：
 
 ```bash
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container up -d --no-build
+scripts/release_engine.sh --profile container up -d --no-build
 ```
 
 确认环境文件中的 `YUXI_KNOWLEDGE_ENABLED` 为 `true` 或未设置，然后检查就绪状态并检索已有文档。该开关不是热切换；修改后需要重新创建 API 和 worker。仅设置环境开关不会停止存储容器，停启本地容器应使用上面的 Compose 叠加配置。
@@ -148,12 +158,12 @@ API 与 worker 必须共享持久化的 `JWT_SECRET_KEY` 和 `YUXI_INSTANCE_ID`�
 更新镜像或开发环境的内置定义后，在没有活动任务时停止 API 和 worker，再重新运行应用初始化并启动消费者：
 
 ```bash
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container stop api worker
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container up --no-deps --force-recreate --exit-code-from app-init app-init
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container up -d --no-build
+scripts/release_engine.sh --profile container stop api worker
+scripts/release_engine.sh --profile container up --no-deps --force-recreate --exit-code-from app-init app-init
+scripts/release_engine.sh --profile container up -d --no-build
 ```
 
-上述更新步骤要求 PostgreSQL 已健康、`storage-init` 已成功且目标镜像已构建或拉取。每条命令成功后再执行下一条。初始化失败时查看 `docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container logs app-init`，修正问题后重跑；不要直接启动消费者绕过失败。新空库建表失败会清理该初始化器的半成品；共享内容同步失败保留已完成步骤和已有数据，通过幂等重跑完成剩余内容。多个阶段包含独立事务和文件操作，不承诺整体原子回滚。
+上述更新步骤要求 PostgreSQL 已健康、`storage-init` 已成功且目标镜像已构建或拉取。每条命令成功后再执行下一条。初始化失败时查看 `scripts/release_engine.sh --profile container logs app-init`，修正问题后重跑；不要直接启动消费者绕过失败。新空库建表失败会清理该初始化器的半成品；共享内容同步失败保留已完成步骤和已有数据，通过幂等重跑完成剩余内容。多个阶段包含独立事务和文件操作，不承诺整体原子回滚。
 
 API 和 worker 在各自进程内继续校验密钥及 Schema，创建连接、缓存并检查运行依赖。外部模型 Token 与可选集成按实际启用和使用验证，不要求所有供应商配置齐全。职责与验证见[应用初始化决策](../develop-guides/decisions/implemented/2026-10-18-app-initialization.md)。
 
@@ -174,7 +184,7 @@ API 和 worker 在各自进程内继续校验密钥及 Schema，创建连接、�
 先看容器状态：
 
 ```bash
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container ps
+scripts/release_engine.sh --profile container ps
 ```
 
 生产 Web 入口默认是 `http://<host>/`。部署在反向代理后并配置 TLS 后，应使用 HTTPS。
@@ -236,8 +246,8 @@ YUXI_CORS_ORIGINS=https://a.example.com,https://b.example.com
 ### 查看日志
 
 ```bash
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container logs --tail=200 api worker
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container logs -f api worker
+scripts/release_engine.sh --profile container logs --tail=200 api worker
+scripts/release_engine.sh --profile container logs -f api worker
 ```
 
 ### PostgreSQL 共享内存配额
@@ -247,8 +257,8 @@ docker compose --env-file .env.prod -f docker-compose.prod.yml --profile contain
 已有部署修改该配置后需要重建 PostgreSQL 容器，`restart` 不会更新配额。重建会中断 API 与 worker 的数据库连接；在维护窗口停止接收任务、等待活动 Run 和后台作业收敛后执行：
 
 ```bash
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container up -d --no-deps --force-recreate postgres
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container exec postgres df -h /dev/shm
+scripts/release_engine.sh --profile container up -d --no-deps --force-recreate postgres
+scripts/release_engine.sh --profile container exec postgres df -h /dev/shm
 ```
 
 确认 `/dev/shm` 容量为 1.0G、PostgreSQL 健康且 `/api/system/ready` 恢复后，再开放入口。开发环境使用同样的服务命令并去掉生产配置参数。
@@ -258,8 +268,8 @@ docker compose --env-file .env.prod -f docker-compose.prod.yml --profile contain
 ARQ worker 不会在 Redis 容器重建后自动恢复连接。重建 Redis 后重启 worker：
 
 ```bash
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container up -d redis
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container restart worker
+scripts/release_engine.sh --profile container up -d redis
+scripts/release_engine.sh --profile container restart worker
 ```
 
 再次检查 `/api/system/ready`，确认 worker 健康租约恢复。
@@ -281,8 +291,8 @@ STATE_DIR=/absolute/path/to/yuxi-state
 BACKUP_DIR=/absolute/path/to/backup
 RESTORE_DIR=/absolute/path/to/empty-restore-state
 
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container stop frontend api worker
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container stop
+scripts/release_engine.sh --profile container stop frontend api worker
+scripts/release_engine.sh --profile container stop
 sudo install -d -m 0700 "$BACKUP_DIR"
 sudo tar --numeric-owner --acls --xattrs -cpf "$BACKUP_DIR/state.tar" -C "$STATE_DIR" .
 sudo install -m 0600 .env.prod "$BACKUP_DIR/env.prod"
@@ -301,14 +311,14 @@ sudo tar --numeric-owner --acls --xattrs -xpf "$BACKUP_DIR/state.tar" -C "$RESTO
 PostgreSQL 可以在数据库容器内使用交互式命令修改，避免新密码出现在 shell 历史和进程参数中：
 
 ```bash
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container \
+scripts/release_engine.sh --profile container \
   exec postgres psql -U postgres -d yuxi -c '\password postgres'
 ```
 
 Neo4j 使用 `cypher-shell` 的当前用户密码修改流程；MinIO 使用 `mc admin` 或部署采用的密钥管理流程。完成轮换后，把新值写入 `.env.prod`，再重建依赖这些凭据的服务：
 
 ```bash
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container \
+scripts/release_engine.sh --profile container \
   up -d --force-recreate postgres graph minio api worker
 ```
 
@@ -367,9 +377,9 @@ services:
 启动或重建图谱服务时合并该文件，并先验证合并后的配置可解析：
 
 ```bash
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container -f docker-compose.enterprise.yml config --quiet
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container -f docker-compose.enterprise.yml up -d graph
-docker compose --env-file .env.prod -f docker-compose.prod.yml --profile container -f docker-compose.enterprise.yml logs --tail=100 graph
+scripts/release_engine.sh --profile container -f docker-compose.enterprise.yml config --quiet
+scripts/release_engine.sh --profile container -f docker-compose.enterprise.yml up -d graph
+scripts/release_engine.sh --profile container -f docker-compose.enterprise.yml logs --tail=100 graph
 ```
 
 同时按 Neo4j 官方订阅协议确认许可范围；设置该变量表示部署方接受 Neo4j 商业许可，许可获取与合规由部署方负责。替换镜像不会自动迁移或改变现有数据卷。以上是工程侧边界，不构成法律意见；再分发、修改组件或对外托管前请让法务按具体版本和交付方式确认。

@@ -25,6 +25,7 @@ export async function mountStudio(target, bridge, entry = '/agent') {
   setHostBridge(bridge)
   const router = createNativeRouter()
   const app = createApp(App)
+  if (bridge) app.provide('themeEnvironment', { element: bridge.element, storage: nativeStorage('localStorage') })
   const pinia = createPinia()
   pinia.use(createPersistedState({ storage: nativeStorage('localStorage') }))
 

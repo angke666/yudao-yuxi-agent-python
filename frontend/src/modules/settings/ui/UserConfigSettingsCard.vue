@@ -9,7 +9,7 @@
               <button type="button" class="memory-view-button" @click="viewMemory">查看 Memory</button>
             </div>
           </div>
-          <a-switch :checked="draftEnableMemory" @change="handleMemoryChange" />
+          <a-switch :disabled="!granted('space', 'write') || saving || loading" :checked="draftEnableMemory" @change="handleMemoryChange" />
         </div>
       </div>
     </a-spin>
@@ -20,6 +20,7 @@
 import { inject, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
+import { granted } from '@/apis/hosted_transport'
 import { userConfigApi } from '@/apis/user_config_api'
 
 const loading = ref(false)
@@ -27,12 +28,14 @@ const saving = ref(false)
 const draftEnableMemory = ref(false)
 const savedEnableMemory = ref(false)
 const router = useRouter()
-const settingsModal = inject('settingsModal')
+const settingsModal = inject('settingsModal', null)
+const emit = defineEmits(['view-memory'])
 
 /** 打开个人 Memory 文件并收起账户设置。 */
 const viewMemory = async () => {
   await router.push({ path: '/workspace', query: { open: '/agents/MEMORY.md' } })
-  settingsModal.closeSettingsModal()
+  settingsModal?.closeSettingsModal()
+  emit('view-memory')
 }
 
 const applyResponse = (res) => {
@@ -64,6 +67,7 @@ const saveUserConfig = async () => {
     applyResponse(res)
     message.success('用户配置已保存')
   } catch (error) {
+    draftEnableMemory.value = savedEnableMemory.value
     message.error(error.message || '保存用户配置失败')
   } finally {
     saving.value = false

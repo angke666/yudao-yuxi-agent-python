@@ -30,7 +30,7 @@ test('关闭 Memory 时仍可查看文件，导航成功后关闭设置且不改
     const { default: component } = await server.ssrLoadModule('/src/modules/settings/ui/UserConfigSettingsCard.vue')
     let state
     const app = createSSRApp({ setup() {
-      state = component.setup({}, { expose() {} })
+      state = component.setup({}, { expose() {}, emit() {} })
       return () => h('div')
     } })
     app.provide(routerKey, globalThis.__memorySettingsTest.router)

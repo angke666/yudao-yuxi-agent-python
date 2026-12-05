@@ -12,6 +12,7 @@
           <template #icon><PanelLeft :size="16" /></template>
           {{ sidebarCollapsed ? '展开导航' : '收起导航' }}
         </a-button>
+        <a-button v-if="isHosted()" @click="memoryOpen = true">个人记忆</a-button>
         <a-button class="lucide-icon-btn" @click="fileSearchOpen = true">
           <template #icon><Search :size="16" /></template>
           搜索
@@ -26,6 +27,9 @@
         </a-button>
       </template>
     </PageHeader>
+    <a-modal v-model:open="memoryOpen" title="个人记忆" :footer="null" destroy-on-close>
+      <UserConfigSettingsCard @view-memory="memoryOpen = false" />
+    </a-modal>
 
     <input
       ref="uploadInputRef"
@@ -138,7 +142,7 @@
                 :file="previewFile"
                 :file-path="selectedPreviewPath"
                 :loading="loadingPreview"
-                :editable="!isReadonlyWorkspacePath"
+                :editable="canEditFile"
                 :saving="savingPreviewFile"
                 @close="closePreview"
                 @save="handleSavePreviewFile"
@@ -220,7 +224,7 @@
         :showDownload="false"
         :showFullscreen="true"
         :full-height="true"
-        :editable="activeSourceKey === 'personal'"
+        :editable="canEditFile"
         :saving="savingPreviewFile"
         container-class="workspace-modal-preview-container"
         content-class="workspace-modal-preview-content"
@@ -236,6 +240,8 @@ import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive,
 import { useRoute, useRouter } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'
 import { CircleHelp, LibraryBig, PanelLeft, Search } from '@lucide/vue'
+import { granted, isHosted } from '@/apis/hosted_transport'
+import UserConfigSettingsCard from '@/modules/settings/ui/UserConfigSettingsCard.vue'
 import PageHeader from '@/shared/ui/PageHeader.vue'
 import AgentFilePreview from '@/modules/session/ui/workspace/AgentFilePreview.vue'
 import WorkspaceFileList from '@/modules/workspace/ui/WorkspaceFileList.vue'
@@ -274,6 +280,7 @@ const router = useRouter()
 const activeSourceKey = ref('personal')
 const currentPath = ref('/')
 const fileSearchOpen = ref(false)
+const memoryOpen = ref(false)
 
 const searchWorkspace = (query) => searchWorkspaceFiles(query)
 
@@ -360,6 +367,7 @@ const isAgentsWorkspacePath = computed(
 )
 const isReadonlyWorkspacePath = computed(() => isKnowledgeSource.value)
 // 与侧边栏上传入口同一语义：仅个人空间非只读目录可上传，知识库只读。
+const canEditFile = computed(() => activeSourceKey.value === 'personal' && granted('space', 'write'))
 const personalUploadEnabled = computed(
   () => activeSourceKey.value === 'personal' && !isReadonlyWorkspacePath.value
 )
@@ -737,7 +745,7 @@ const handlePreviewAfterLeave = () => {
 }
 
 const handleSavePreviewFile = async (content) => {
-  if (isReadonlyWorkspacePath.value) {
+  if (!canEditFile.value) {
     message.warning('当前文件为只读，无法保存')
     return
   }

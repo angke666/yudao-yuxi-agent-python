@@ -1,0 +1,9 @@
+# Use with docker-compose.prod.yml and --no-build.
+# All Python roles use a single release image. Set a registry digest for production.
+x-python-release: &python-release
+  image: ${YUXI_ENGINE_IMAGE:?Set the exact release image for every Python role}
+services:
+  api: *python-release
+  worker: *python-release
+  app-init: *python-release
+  sandbox-runner: *python-release

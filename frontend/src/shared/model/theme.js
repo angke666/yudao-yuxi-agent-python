@@ -1,12 +1,14 @@
-import { nativeStorage, hostContext } from '../../apis/hosted_transport.js'
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { theme } from 'ant-design-vue'
 import { usePreferredDark } from '@vueuse/core'
 
 export const useThemeStore = defineStore('theme', () => {
   const modes = ['light', 'dark', 'auto']
-  const savedMode = nativeStorage('localStorage').getItem('theme')
+  const context = inject('themeEnvironment', null)
+  const storage = context?.storage || localStorage
+  const element = context?.element || document.documentElement
+  const savedMode = storage.getItem('theme')
   const themeMode = ref(modes.includes(savedMode) ? savedMode : 'light')
   const systemDark = usePreferredDark()
   const isDark = computed(() => themeMode.value === 'dark' || (themeMode.value === 'auto' && systemDark.value))
@@ -16,7 +18,7 @@ export const useThemeStore = defineStore('theme', () => {
 
   /** 从当前 CSS 色板装配控件主题，提供算法需要的实际色值。 */
   function createTheme() {
-    const styles = getComputedStyle((hostContext()?.element || document.documentElement))
+    const styles = getComputedStyle(element)
     const css = (name) => styles.getPropertyValue(name).trim()
     return {
       algorithm: isDark.value ? theme.darkAlgorithm : theme.defaultAlgorithm,
@@ -128,15 +130,15 @@ export const useThemeStore = defineStore('theme', () => {
   function setTheme(mode) {
     if (typeof mode === 'boolean') mode = mode ? 'dark' : 'light'
     themeMode.value = mode
-    nativeStorage('localStorage').setItem('theme', mode)
+    storage.setItem('theme', mode)
   }
 
   // 更新 document 的主题类
   function updateDocumentTheme() {
     if (isDark.value) {
-      (hostContext()?.element || document.documentElement).classList.add('dark')
+      element.classList.add('dark')
     } else {
-      (hostContext()?.element || document.documentElement).classList.remove('dark')
+      element.classList.remove('dark')
     }
   }
 

@@ -7,6 +7,8 @@ COPY --from=node:24-slim /usr/local/include /usr/local/include
 COPY --from=node:24-slim /usr/local/share /usr/local/share
 
 # 设置工作目录
+ARG VCS_REF
+LABEL org.opencontainers.image.revision=$VCS_REF
 WORKDIR /app
 
 # 环境变量设置

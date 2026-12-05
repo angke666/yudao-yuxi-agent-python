@@ -70,8 +70,12 @@ async def test_readiness_endpoint_proves_core_runtime_dependencies(test_client):
         "postgres": {"status": "ok"},
         "redis": {"status": "ok"},
         "worker": {"status": "ok"},
+        "milvus": {"status": "ok"},
     }
-    assert response.json()["degraded"] is False
+    backlog = response.json()["signals"]["knowledge_index"]
+    assert backlog["active"] >= 0 and backlog["oldest_seconds"] >= 0 and backlog["threshold_seconds"] > 0
+    assert backlog["status"] in {"ok", "warning"}
+    assert response.json()["degraded"] == (backlog["status"] == "warning")
     assert response.json()["components"]
     assert all(component["status"] == "ok" for component in response.json()["components"].values() if component["required"])
 
