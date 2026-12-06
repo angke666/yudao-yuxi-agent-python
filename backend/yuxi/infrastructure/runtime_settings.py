@@ -1,6 +1,7 @@
 """进程环境变量与运行目录配置。"""
 
 import os
+import re
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -35,6 +36,17 @@ def get_int_env(name: str, default: int, *, minimum: int = 1) -> int:
     if value < minimum:
         raise RuntimeError(f"{name} must be >= {minimum}, got {value}")
     return value
+
+
+def get_required_approval_tools() -> tuple[str, ...]:
+    """读取部署方要求人工审批的精确工具名，配置错误时停止启动或构图。"""
+    raw = os.getenv("YUXI_REQUIRED_APPROVAL_TOOLS", "")
+    if not raw:
+        return ()
+    names = tuple(name.strip() for name in raw.split(","))
+    if not all(re.fullmatch(r"[\w.-]+", name) for name in names):
+        raise ValueError("YUXI_REQUIRED_APPROVAL_TOOLS 必须为逗号分隔的工具名，只能包含字母、数字、下划线、点和连字符")
+    return names
 
 
 def get_runtime_dir() -> Path:

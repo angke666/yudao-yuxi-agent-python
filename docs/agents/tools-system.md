@@ -128,6 +128,14 @@ Agent 配置 + 用户权限
 
 “可执行”与“模型可见”是两件事：工具可以先注册到 ToolNode，等 Skill 激活后才对模型开放；模型看见某个工具也不代表它可以访问任意资源。
 
+## 业务工具的强制审批
+
+部署者可以在 API 和 worker 的环境中设置 `YUXI_REQUIRED_APPROVAL_TOOLS=create_ticket,submit_order`，使用同一份配置重新创建实例。填写 MCP 工具目录的 `name` 或内置工具的运行时名称，大小写敏感，逗号两侧可以留空格。每个名称只允许字母、数字、下划线、点和连字符。空配置沿用原有会话策略；空条目或通配符会使进程启动失败。
+
+`ChatbotAgent` 调用清单中的工具时进入原生审批等待点，员工可批准或拒绝，即使会话或单次消息选择 `always_trust`。例如列入 `write_file` 后，当前 Project 内写入也需要确认。按实际工具名匹配意味着不同角色或 MCP 服务器提供的同名工具都受此部署规则约束；接入新名称或改名时同步更新配置。
+
+自定义执行图需要在会产生工具调用的模型循环中装配同一审批中间件。代码节点直接调用业务服务时，由节点和业务服务落实相应的审批、身份校验与幂等。审批决定与恢复协议见[输入队列与调度](../mechanisms/agent-request-queue.md)。
+
 ## MCP 和 Skills
 
 MCP 工具可由 Agent 直接选择的已启用服务器提供，也可由已激活 Skill 的 `mcp_dependencies` 按需加载；预加载 Skill 从首轮开放本地工具和 MCP 依赖，普通 Skill 在读取 `SKILL.md` 激活后开放这些依赖。这一节只回答“工具从哪里来、谁决定模型可见”；服务器配置和启停归 [MCP 集成](./mcp-integration.md)，Skill 的创建、依赖与激活时机归 [Skills 管理](./skills-management.md)，资源选择的字段语义归[智能体配置](./agents-config.md)。

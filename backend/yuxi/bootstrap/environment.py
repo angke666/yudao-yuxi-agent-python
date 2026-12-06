@@ -2,7 +2,10 @@
 
 from dotenv import load_dotenv
 
+from yuxi.infrastructure.runtime_settings import get_required_approval_tools
+
 
 def load_environment() -> None:
     """在业务配置读取前加载本地环境。"""
     load_dotenv(".env", override=True)
+    get_required_approval_tools()

@@ -2,10 +2,17 @@ from types import SimpleNamespace
 
 import pytest
 
+from yuxi.bootstrap.environment import load_environment
 from yuxi.modules.agents.runtime.agent_backends.chatbot import graph as chatbot_graph
 from yuxi.modules.agents.runtime.tool_approval import create_tool_approval_middleware, normalize_tool_approval_mode
 
 PROJECT_ROOT = "/home/user/workspace/projects/11111111-1111-4111-8111-111111111111"
+
+
+@pytest.fixture(autouse=True)
+def clear_deployment_policy(monkeypatch):
+    """用显式配置区分默认行为和部署策略。"""
+    monkeypatch.delenv("YUXI_REQUIRED_APPROVAL_TOOLS", raising=False)
 
 
 def _requires_approval(middleware, tool_name: str, file_path: object = None) -> bool:
@@ -90,3 +97,30 @@ def test_always_trust_mode_does_not_build_approval_middleware():
 def test_unknown_tool_approval_mode_is_rejected():
     with pytest.raises(ValueError, match="不支持的 tool_approval_mode"):
         normalize_tool_approval_mode("unknown")
+
+
+@pytest.mark.parametrize("mode", ["default", "always_trust"])
+def test_deployment_tools_require_review_in_both_modes(monkeypatch, mode):
+    """按运行时工具名匹配，且部署策略优先于项目目录豁免。"""
+    monkeypatch.setenv("YUXI_REQUIRED_APPROVAL_TOOLS", "create_ticket, write_file")
+    middleware = create_tool_approval_middleware(mode, current_project_path=PROJECT_ROOT)
+
+    assert _requires_approval(middleware, "create_ticket")
+    assert _requires_approval(middleware, "write_file", f"{PROJECT_ROOT}/report.md")
+    assert "Create_Ticket" not in middleware.interrupt_on
+    assert middleware.interrupt_on["create_ticket"]["allowed_decisions"] == ["approve", "reject"]
+    if mode == "always_trust":
+        assert set(middleware.interrupt_on) == {"create_ticket", "write_file"}
+    else:
+        assert _requires_approval(middleware, "execute")
+
+
+@pytest.mark.parametrize("value", ["create_*", "create_tool,", "create_tool delete_tool"])
+def test_invalid_deployment_policy_blocks_process_start_and_graph(monkeypatch, tmp_path, value):
+    """拒绝含通配符、空条目或遗漏逗号的配置，防止误放行。"""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("YUXI_REQUIRED_APPROVAL_TOOLS", value)
+    with pytest.raises(ValueError, match="YUXI_REQUIRED_APPROVAL_TOOLS"):
+        load_environment()
+    with pytest.raises(ValueError, match="YUXI_REQUIRED_APPROVAL_TOOLS"):
+        create_tool_approval_middleware("always_trust")

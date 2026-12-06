@@ -29,6 +29,7 @@ from test.support.sqlite import create_utc_sqlite_engine
 
 class FakeDb:
     def __init__(self):
+        self.info = {}
         self.added = None
         self.commit = AsyncMock()
         self.refresh = AsyncMock()

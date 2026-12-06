@@ -55,14 +55,13 @@ const options = [
   {
     value: 'default',
     label: '请求审批',
-    // 说明审批门范围，避免“当前 Project 内写入免审批”被误读为缺陷。
-    hint: '命令执行与 Project 外文件写入需你批准；当前 Project 内写入自动放行。',
+    hint: '命令执行与 Project 外文件写入需你批准；部署方可额外指定必审工具。',
     icon: Hand
   },
   {
     value: 'always_trust',
     label: '完全信任',
-    hint: '不再暂停审批，工具结果直接返回。仅建议在可信会话中使用。',
+    hint: '自动放行常规工具，部署方指定的工具仍需批准。',
     icon: ShieldAlert
   }
 ]

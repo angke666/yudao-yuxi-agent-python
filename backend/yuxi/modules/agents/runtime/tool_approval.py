@@ -3,6 +3,7 @@ from typing import Literal
 
 from langchain.agents.middleware import HumanInTheLoopMiddleware
 
+from yuxi.infrastructure.runtime_settings import get_required_approval_tools
 from yuxi.modules.workspace.runtime_paths import normalize_runtime_path
 
 ToolApprovalMode = Literal["default", "always_trust"]
@@ -24,18 +25,18 @@ def create_tool_approval_middleware(
     *,
     current_project_path: str | None = None,
 ):
-    """按审批模式与当前 Project 构造敏感工具审批。"""
-    if mode == "always_trust":
-        return None
-
-    write_requires_approval = _project_write_requires_approval(current_project_path or "")
-    return HumanInTheLoopMiddleware(
-        interrupt_on={
+    """合并会话模式和部署必审工具；同名部署规则优先于 Project 豁免。"""
+    interrupt_on = {}
+    if mode != "always_trust":
+        write_requires_approval = _project_write_requires_approval(current_project_path or "")
+        interrupt_on = {
             "write_file": {"allowed_decisions": _ALLOWED_DECISIONS, "when": write_requires_approval},
             "edit_file": {"allowed_decisions": _ALLOWED_DECISIONS, "when": write_requires_approval},
             "execute": {"allowed_decisions": _ALLOWED_DECISIONS},
         }
-    )
+    for name in get_required_approval_tools():
+        interrupt_on[name] = {"allowed_decisions": _ALLOWED_DECISIONS}
+    return HumanInTheLoopMiddleware(interrupt_on=interrupt_on) if interrupt_on else None
 
 
 def _project_write_requires_approval(current_project_path: str):

@@ -290,7 +290,7 @@ function changeFrequency(frequency) {
         </div>
       </div>
       <p v-if="form.tool_approval_mode === 'always_trust'" class="trust-warning">
-        允许敏感工具无人值守执行，仅用于可信的智能体和 Project。
+        常规工具可无人值守执行，部署方指定的工具仍需人工批准。
       </p>
     </section>
 

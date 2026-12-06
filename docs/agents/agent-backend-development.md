@@ -56,33 +56,31 @@ AGENT_BACKENDS = {
 
 后端的 `get_info()` 返回名称、能力与配置描述，不自行生成后端 ID。新增构图逻辑时验证两次运行分别使用各自的 Context 和资源。
 
-## 最小实现
+## 构图上下文
 
-```python
-from langchain.agents import create_agent
-from yuxi.modules.agents.runtime import BaseAgent, BaseContext, load_chat_model
-from yuxi.infrastructure.postgres.checkpointer import get_langgraph_checkpointer
-from yuxi.infrastructure.postgres.manager import pg_manager
-
-
-class MyAgent(BaseAgent):
-    name = "我的智能体"
-    description = "用于示例的智能体后端"
-    context_schema = BaseContext
-
-    async def get_graph(self, *, context, **kwargs):
-        if not getattr(context, "_runtime_prepared", False):
-            raise ValueError("构图需要已准备的 Context")
-        return create_agent(
-            model=load_chat_model(fully_specified_name=context.model),
-            system_prompt=context.system_prompt,
-            checkpointer=get_langgraph_checkpointer(pg_manager),
-        )
-```
-
-这个示例展示最小的 Context、模型、提示词和 PostgreSQL checkpoint 装配。真实后端还要根据需要接入文件 backend、工具、Skills、审批、Summary、用量和会话协作 middleware。
+模型后端使用 `load_chat_model(context.model, session_id=context.thread_id, uid=context.uid)` 建立模型，再交给带运行授权和用量中间件的 `create_agent`。父图需要保留模型子图返回的 `messages` 和 `token_usage`，worker 才能把本轮模型输出和用量结算到对应 Run。
 
 worker 和主动压缩在执行入口显式调用 `prepare_agent_runtime_context`，为 Context 追加工作区提示词、按当前用户过滤资源，并在模型为空时补齐系统默认模型。`get_graph(context=...)` 只消费准备后的对象。独立调用同样先创建 `context_schema()`，用 `update_config` 装载持久配置、用 `update` 注入已授权身份和运行覆盖，再 await 准备函数；流和 invoke 接口只接受 `context`，不接收配置字典。
+
+## 固定流程与子图示例
+
+客服等对话角色可以直接绑定 `ChatbotAgent`、业务工具和 Skill，让模型逐轮选择动作。必须先校验再计算、质检通过才交付的业务，可以用 `StateGraph` 的节点和条件边规定执行顺序。需要把一段多步骤流程交给父图调用时，将编译后的子图作为节点挂入。面向用户注册的是顶层后端的 `backend_id`。
+
+仓库中的[文本统计示例](https://github.com/angke666/yudao-yuxi-agent-python/blob/main/backend/scripts/examples/document_summary/graph.py)演示这个结构。父图读取本轮文本，把统计工作交给 `measure_document` 子图，再调用只读的 `summarize` 模型子图。该子图发给模型的消息只有固定说明与本轮的两项统计值，原文和历史保存在父图 checkpoint。后者复用 `RuntimeAuthorizationMiddleware` 在模型请求边界复查身份，并由 `TokenUsageMiddleware` 将供应商用量写入父图共享的 state。两个编译子图都继承父图的 PostgreSQL checkpointer。
+
+1. 在仓库根目录将示例复制到业务后端包：
+
+   ```sh
+   mkdir -p backend/yuxi/modules/agents/runtime/agent_backends/document_summary
+   cp backend/scripts/examples/document_summary/graph.py backend/yuxi/modules/agents/runtime/agent_backends/document_summary/graph.py
+   touch backend/yuxi/modules/agents/runtime/agent_backends/document_summary/__init__.py
+   ```
+
+2. 在上述注册表导入 `from .document_summary.graph import DocumentSummaryAgent`，并在 `AGENT_BACKENDS` 中加入 `"DocumentSummaryAgent": DocumentSummaryAgent`。把同一版本部署到 API 和 worker。
+3. 在智能体管理中创建角色并选择该后端和已启用的聊天模型，或以管理身份调用 `POST /api/agent`，填写 `name`、`slug`、`backend_id` 和 `config_json.context.model`。给调用方授予角色读取权限，按[公开 API 快速开始](../intro/agents-api-quickstart.md)创建会话。传入两行文本“第一行”和“第二行”，本轮统计为 2 个非空行、6 个非空白字符。
+4. 在开发环境的 `backend` 目录执行 `uv run --group test pytest test/unit/agents/test_document_summary_example.py`，可单独检查子图拓扑、同一线程第二轮的统计、撤权中止和最终 checkpoint 里的本轮用量。
+
+最终节点将本轮模型返回的消息原样写回 `messages`。worker 用该消息 ID 与当前 Run 的模型调用记录对账，再发布员工能回读的最终答复。直接构造 `AIMessage(content=...)` 缺少这项执行事实，会导致 Run 结算失败。业务系统保存规则产生的单号、金额、文件及审批结果，提供可核对的回执。模型负责向用户解释回执。
 
 ## Context 和配置表单
 

@@ -505,3 +505,11 @@ def test_rapidocr_preinstall_guard_detects_missing_or_mismatched_copy() -> None:
 
     drifted = {**compose_dirs, "docker-compose.yml": "/srv/other/models"}
     assert "docker-compose.yml 注入" in _rapidocr_model_preinstall_defects(dockerfile, drifted)[0]
+
+
+@pytest.mark.parametrize("filename", ["docker-compose.yml", "docker-compose.prod.yml"])
+def test_api_and_worker_receive_deployment_tool_approval_setting(filename):
+    """两种部署都把同一必审工具配置传给建图进程。"""
+    services = load_compose(filename)["services"]
+    for name in ("api", "worker", "app-init"):
+        assert services[name]["environment"]["YUXI_REQUIRED_APPROVAL_TOOLS"] == "${YUXI_REQUIRED_APPROVAL_TOOLS:-}"
