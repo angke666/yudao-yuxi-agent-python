@@ -13,6 +13,8 @@ async def upgrade_mcp_personal_credentials(manager: PostgresManager) -> None:
     """在初始化锁内幂等升级 business v1/v2，保留既有凭证。"""
     async with schema_migration_lock(manager):
         versions = await get_schema_versions(manager)
+        if versions.get("business") == 3 and "initializing" not in versions:
+            return
         if versions.get("business") not in {1, 2} or "initializing" in versions:
             raise RuntimeError("个人 MCP 凭证升级需要已完成初始化的 business v1/v2")
         async with manager.async_engine.begin() as conn:

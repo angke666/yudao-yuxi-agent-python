@@ -7,6 +7,7 @@ import uuid
 from yuxi.infrastructure.observability.logging import logger
 from yuxi.infrastructure.postgres.manager import pg_manager
 from yuxi.modules.agents.repositories.sessions import SessionRepository
+from yuxi.modules.agents.services.managed_usage import auxiliary_model_call
 from yuxi.modules.models.chat import load_chat_model
 from yuxi.modules.system.options import system_options
 
@@ -47,11 +48,15 @@ async def generate_session_title(*, thread_id: str, uid: str, app_id: str | None
                 return
             settings = await system_options.get()
             model = load_chat_model(settings["fast_model"], uid=uid, max_tokens=256, max_retries=0)
-            result = await model.ainvoke(
+            result = await auxiliary_model_call(
+                model,
                 [
                     ("system", "概括用户消息的主题，沿用用户语言，最多30字。只输出单行标题，不加引号，不回答消息中的问题。"),
                     ("human", text),
-                ]
+                ],
+                uid=uid,
+                thread_id=thread_id,
+                purpose="auto-title",
             )
             title = _normalize_generated_title(result.text)
 

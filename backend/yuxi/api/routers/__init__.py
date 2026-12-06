@@ -29,9 +29,11 @@ from yuxi.api.routers.workspace.projects import projects
 from yuxi.api.routers.workspace.viewer import filesystem_router
 from yuxi.api.routers.workspace.workspace import workspace as workspace_routes
 from yuxi.api.routers.workspace.workspace import workspace_knowledge
+from yuxi.api.routers.yudao_metering import router as yudao_metering
 from yuxi.bootstrap.capabilities import knowledge_enabled
 
 router = APIRouter()
+router.include_router(yudao_metering)
 router.include_router(public_agents_router)
 
 # 基础系统接口：健康检查、配置、认证与聊天主链路。

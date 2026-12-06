@@ -161,6 +161,8 @@ async def drop_fresh_schema(manager) -> None:
     manager.require_initialized()
     async with manager.async_engine.begin() as conn:
         # PostgreSQL 在删除循环 FK 时要求明确 CASCADE；仅删除已确认属于本次 fresh 初始化的表。
+        await conn.execute(text("DROP VIEW IF EXISTS yudao_model_facts"))
+        await conn.execute(text("DROP TABLE IF EXISTS yudao_model_receipts"))
         preparer = conn.dialect.identifier_preparer
         for metadata in (BusinessBase.metadata, KnowledgeBase.metadata):
             for table in metadata.tables.values():
@@ -170,3 +172,6 @@ async def drop_fresh_schema(manager) -> None:
             await conn.execute(text(f"DROP TABLE IF EXISTS {table_name}"))
         await conn.execute(text("DROP SEQUENCE IF EXISTS agent_runs_execution_seq"))
         await conn.execute(text("DROP FUNCTION IF EXISTS yuxi_guard_identity()"))
+        await conn.execute(text("DROP FUNCTION IF EXISTS yudao_on_message_settled()"))
+        await conn.execute(text("DROP FUNCTION IF EXISTS yudao_on_run_settled()"))
+        await conn.execute(text("DROP FUNCTION IF EXISTS yudao_record_run(varchar)"))

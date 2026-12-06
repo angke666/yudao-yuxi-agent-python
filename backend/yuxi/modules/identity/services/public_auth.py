@@ -30,6 +30,8 @@ async def verify_api_key(key: str, db: AsyncSession) -> tuple[User | None, APIKe
 
     user = await UserRepository(db).get_by_id(api_key.user_id)
     if user and not user.is_deleted and user.user_kind == "human":
+        if await UserRepository(db).is_yudao_managed(user):
+            return None, None
         return user, api_key
 
     return None, None

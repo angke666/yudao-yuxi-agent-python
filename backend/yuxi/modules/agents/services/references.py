@@ -16,6 +16,7 @@ from yuxi.modules.agents.models.messages import Message
 from yuxi.modules.agents.repositories.references import TurnReferenceRepository
 from yuxi.modules.agents.repositories.turn import AgentTurnRepository
 from yuxi.modules.agents.scope import ActorScope
+from yuxi.modules.agents.services.managed_usage import auxiliary_model_call
 from yuxi.modules.agents.services.thread_access import require_thread
 from yuxi.modules.agents.tool_results import normalize_tool_result
 from yuxi.modules.knowledge.mcp.references import (
@@ -103,7 +104,8 @@ async def annotate_turn_references(*, db: AsyncSession, scope: ActorScope, threa
     try:
         model = load_chat_model(model_spec, uid=scope.uid, session_id=f"references-{turn_id}", max_retries=0)
         async with asyncio.timeout(90):
-            response = await model.ainvoke(
+            response = await auxiliary_model_call(
+                model,
                 [
                     (
                         "system",
@@ -117,7 +119,10 @@ async def annotate_turn_references(*, db: AsyncSession, scope: ActorScope, threa
                         "没有支持证据时返回 citations 空数组。",
                     ),
                     ("human", prompt),
-                ]
+                ],
+                uid=scope.uid,
+                thread_id=thread_id,
+                purpose="references",
             )
         references = validate_reference_matches(response.text, message.content, sources)
     except (ValidationError, ValueError) as exc:

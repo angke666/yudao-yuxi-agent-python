@@ -19,13 +19,14 @@ class PublicAgentContext:
     user: User
     owner: User
     api_key: APIKey | None
+    managed_app: str | None = None
 
     @property
     def scope(self) -> ActorScope:
         """把 HTTP 身份收敛为用例作用域。"""
         return ActorScope(
             uid=str(self.user.uid),
-            app_id=self.api_key.app_id if self.api_key else None,
+            app_id=self.api_key.app_id if self.api_key else self.managed_app,
             api_key_id=self.api_key.id if self.api_key else None,
             is_superadmin=self.api_key is None and self.user.role == "superadmin",
         )
@@ -40,7 +41,9 @@ async def require_public_context(
 ) -> PublicAgentContext:
     """将产品 JWT、本人 Key 和 APP Key 映射到各自的用户作用域。"""
     api_key = getattr(request.state, "api_key", None)
-    if expected_app_id is not None and (api_key is None or api_key.app_id != expected_app_id):
+    managed_app = getattr(request.state, "managed_app", None)
+    actual_app = managed_app if managed_app else (api_key.app_id if api_key else None)
+    if expected_app_id is not None and actual_app != expected_app_id:
         raise HTTPException(status_code=403, detail="调用凭据和预期 APP 不匹配")
     try:
         user = await resolve_public_user(owner=owner, api_key=api_key, end_user_id=end_user_id, db=db)
@@ -48,4 +51,4 @@ async def require_public_context(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except PublicIdentityDenied as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-    return PublicAgentContext(user=user, owner=owner, api_key=api_key)
+    return PublicAgentContext(user=user, owner=owner, api_key=api_key, managed_app=managed_app)

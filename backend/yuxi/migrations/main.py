@@ -9,6 +9,7 @@ from yuxi.infrastructure.postgres.checkpointer import setup_langgraph_checkpoint
 from yuxi.infrastructure.postgres.manager import PostgresManager
 from yuxi.infrastructure.postgres.models import load_models
 from yuxi.infrastructure.postgres.schema import BUSINESS_SCHEMA_VERSION, KNOWLEDGE_SCHEMA_VERSION, get_schema_versions
+from yuxi.migrations.managed_usage import install_managed_usage
 from yuxi.migrations.schema import (
     create_business_tables,
     create_knowledge_tables,
@@ -30,6 +31,11 @@ async def initialize_schema(manager: PostgresManager) -> None:
         versions = {}
     if versions == current:
         return
+    if versions == {"business": 2, "knowledge": KNOWLEDGE_SCHEMA_VERSION}:
+        async with manager.async_engine.begin() as conn:
+            await install_managed_usage(conn)
+            await conn.execute(text("UPDATE yuxi_schema_migrations SET version=3 WHERE domain='business'"))
+        return
     if versions:
         raise RuntimeError(f"Unsupported Yuxi schema versions: {versions}; required {current}")
 
@@ -41,6 +47,8 @@ async def initialize_schema(manager: PostgresManager) -> None:
         await create_knowledge_tables(manager)
         await ensure_business_schema(manager)
         await ensure_knowledge_schema(manager)
+        async with manager.async_engine.begin() as conn:
+            await install_managed_usage(conn)
         await setup_langgraph_checkpointer(manager)
         await create_schema_version_table(manager)
         await record_schema_version(manager, "business", BUSINESS_SCHEMA_VERSION)

@@ -71,7 +71,7 @@ async def test_fresh_app_and_rerun_preserve_admin_values_and_shared_files(isolat
     """完整初始化可重复执行，代码拥有的文件收敛且管理员字段保留。"""
     manager, engine, root = isolated_app
     await app_init.main()
-    assert await get_schema_versions(manager) == {"business": 2, "knowledge": 2}
+    assert await get_schema_versions(manager) == {"business": 3, "knowledge": 2}
     before = await persisted_facts(engine, root)
     async with engine.begin() as conn:
         await conn.execute(text("UPDATE config_options SET value='{\"admin\":\"preserve-this-value\"}', updated_by='admin-sentinel'"))
@@ -114,7 +114,7 @@ async def test_failed_shared_stage_preserves_schema_and_retry_finishes(isolated_
     monkeypatch.setattr(app_init, "init_builtin_skills", AsyncMock(side_effect=OSError("fixture storage unavailable")))
     with pytest.raises(OSError, match="fixture storage unavailable"):
         await app_init.main()
-    assert await get_schema_versions(manager) == {"business": 2, "knowledge": 2}
+    assert await get_schema_versions(manager) == {"business": 3, "knowledge": 2}
     async with engine.begin() as conn:
         assert await conn.scalar(text("SELECT count(*) FROM agents")) > 0
         await conn.execute(text("INSERT INTO knowledge_bases (kb_id,name,kb_type) VALUES ('retained','Retained','milvus')"))
@@ -166,7 +166,7 @@ async def test_existing_schema_initializes_in_a_cold_process(isolated_app):
             assert "InvalidRequestError" in result.stderr and "Project" in result.stderr
         else:
             assert result.returncode == 0, result.stderr
-    assert await get_schema_versions(manager) == {"business": 2, "knowledge": 2}
+    assert await get_schema_versions(manager) == {"business": 3, "knowledge": 2}
     await persisted_facts(engine, root)
 
 
@@ -248,7 +248,7 @@ async def test_mineru_upgrade_persists_tier_without_overwriting_admin_fields(iso
         assert (
             await conn.execute(text("SELECT value, updated_by, updated_at FROM config_options WHERE key='mineru_ocr_host_opts'"))
         ).one() == row
-    assert await get_schema_versions(manager) == {"business": 2, "knowledge": 2}
+    assert await get_schema_versions(manager) == {"business": 3, "knowledge": 2}
 
 
 async def test_invalid_legacy_mineru_config_fails_without_replacing_value(isolated_app):
@@ -299,3 +299,42 @@ async def test_retired_pp_structure_config_is_removed_without_redirecting_to_clo
         for engine_id in ("paddleocr_vl_1_6", "paddleocr_pp_ocrv6", "paddleocr_pp_structure_v3"):
             resolved = await resolve_parse_options({"ocr_engine": engine_id}, session)
             assert resolved.processor_kwargs == {"api_token": "fixture-token", "api_url": "https://cloud.example.test/jobs"}
+
+
+async def test_managed_usage_ack_only_clears_matching_tenant_and_revision(isolated_app):
+    """回执丢失可重投，旧版本或其他租户的确认无法清掉补充后的用量。"""
+    from yuxi.modules.agents.services.managed_usage import acknowledge_usage, tenant_usage_page
+    from yuxi.modules.identity.oidc import OIDCConfig
+    from yuxi.modules.identity.repositories.oidc import OIDCRepository
+
+    manager, _, _ = isolated_app
+    await app_init.main()
+    async with manager.AsyncSession() as db:
+        _, user = await OIDCRepository(db).resolve_user(OIDCConfig(issuer_url="urn:yudao:tenant:901"), {"sub": "41:studio"}, {})
+        uid = user.uid
+        await db.execute(
+            text("""
+            INSERT INTO yudao_model_receipts(uid,thread_id,run_id,operation_id)
+            VALUES (:uid,'thread','execution','auto-title')
+        """),
+            {"uid": uid},
+        )
+        await db.commit()
+        (receipt,) = (await tenant_usage_page(db, "901"))["data"]
+        assert receipt["employee"] == 41 and receipt["usage"] is None
+        assert (await tenant_usage_page(db, "902"))["data"] == []
+        await acknowledge_usage(db, "902", [(receipt["id"], 1)])
+        assert (await tenant_usage_page(db, "901"))["data"] == [receipt]
+        await db.execute(
+            text("""
+            UPDATE yudao_model_receipts SET usage=CAST(:usage AS jsonb), revision=2
+            WHERE id=:id
+        """),
+            {"id": receipt["id"], "usage": '{"input_tokens":3,"output_tokens":2,"total_tokens":5}'},
+        )
+        await db.commit()
+        await acknowledge_usage(db, "901", [(receipt["id"], 1)])
+        (updated,) = (await tenant_usage_page(db, "901"))["data"]
+        assert updated["revision"] == 2 and updated["usage"]["total_tokens"] == 5
+        await acknowledge_usage(db, "901", [(receipt["id"], 2)])
+        assert (await tenant_usage_page(db, "901"))["data"] == []

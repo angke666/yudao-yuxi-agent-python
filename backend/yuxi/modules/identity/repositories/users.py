@@ -9,9 +9,10 @@ from typing import Annotated, Any
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
 from yuxi.infrastructure.postgres.manager import pg_manager
-from yuxi.modules.identity.models import IDENTITY_CHANGE_LOCK_KEY, APIKey, User
+from yuxi.modules.identity.models import IDENTITY_CHANGE_LOCK_KEY, APIKey, OIDCIdentity, User
 from yuxi.shared.datetime import utc_now
 from yuxi.shared.hashing import hash_id
 
@@ -21,6 +22,17 @@ class UserRepository:
 
     def __init__(self, db_session: AsyncSession | None = None):
         self.db_session = db_session
+
+    async def is_yudao_managed(self, user: User) -> bool:
+        """芋道托管用户只能通过短效委托进入，不持有引擎本地登录凭据。"""
+        if not str(user.uid).startswith("oidc:"):
+            return False
+        async with self._session() as db:
+            return bool(
+                await db.scalar(
+                    select(OIDCIdentity.id).where(OIDCIdentity.user_id == user.id, OIDCIdentity.issuer.like("urn:yudao:tenant:%")).limit(1)
+                )
+            )
 
     async def get_or_create_public_end_user(self, *, owner: User, app_id: str, end_user_id: str) -> User:
         """按 Key 用户、APP 和外部 ID 并发安全地解析终端用户。"""
@@ -81,12 +93,16 @@ class UserRepository:
         """在资源写入事务内刷新并共享锁定当前操作人身份。"""
         if self.db_session is None:
             raise RuntimeError("身份锁需要资源写入事务")
-        return await self.db_session.scalar(
+        user = await self.db_session.scalar(
             select(User)
             .where(User.uid == uid, User.is_deleted == 0, User.user_kind == "human")
             .with_for_update(read=True)
             .execution_options(populate_existing=True)
         )
+        delegated = self.db_session.info.get("yudao_principal")
+        if user is not None and delegated and delegated[0] == uid:
+            set_committed_value(user, "role", delegated[1])
+        return user
 
     async def get_by_id_with_db(self, db: AsyncSession, id: int) -> User | None:
         """使用指定的 db 根据 ID 获取用户"""

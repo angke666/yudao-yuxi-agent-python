@@ -28,6 +28,8 @@ async def create_api_key(
     try:
         if user_id and user_id != actor.id and actor.role != "superadmin":
             raise PermissionDeniedError("无权为其他用户创建 API Key")
+        if (user_id is None or user_id == actor.id) and db.info.get("yudao_principal"):
+            raise PermissionDeniedError("托管员工使用芋道委托，请为独立服务身份配置 APP 凭据")
         key, secret = await issue_api_key(
             db,
             derivation_context=f"user-request:{request_id}",

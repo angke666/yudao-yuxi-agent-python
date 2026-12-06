@@ -179,6 +179,11 @@ async def _require_execution_actor(context, *, db):
         raise AgentExecutionRevoked("执行记录已失效")
     if user is None:
         raise AgentExecutionRevoked("执行账号已失效")
+    if str(user.uid).startswith("oidc:"):
+        from yuxi.modules.identity.services.yudao_execution import require_managed_execution
+
+        await require_managed_execution(db, user, run)
+
     if run is not None:
         agent = await AgentRepository(db).get_visible_by_slug(
             slug=run.agent_slug,

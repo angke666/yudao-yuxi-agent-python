@@ -274,7 +274,21 @@ class YuxiSummarizationMiddleware(SummarizationMiddleware):
             await self._authorize_summary_request()
             output_arg = {"max_output_tokens": output} if isinstance(self.model, ChatGoogleGenerativeAI) else {"max_tokens": output}
             try:
-                response = await self.model.ainvoke(prompt, config=self._SUMMARY_INVOKE_CONFIG, **output_arg)
+                if self.authorization_context is None:
+                    response = await self.model.ainvoke(prompt, config=self._SUMMARY_INVOKE_CONFIG, **output_arg)
+                else:
+                    from yuxi.modules.agents.services.managed_usage import auxiliary_model_call
+
+                    response = await auxiliary_model_call(
+                        self.model,
+                        prompt,
+                        uid=self.authorization_context.uid,
+                        thread_id=self.authorization_context.thread_id,
+                        purpose="context-summary",
+                        run_id=getattr(self.authorization_context, "run_id", None),
+                        config=self._SUMMARY_INVOKE_CONFIG,
+                        **output_arg,
+                    )
             except ContextOverflowError:
                 if attempt == 5 or history_size <= 1:
                     raise

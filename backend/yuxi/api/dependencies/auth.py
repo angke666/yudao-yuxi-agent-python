@@ -81,6 +81,10 @@ async def get_current_user(
     user = result.scalar_one_or_none()
     if user is None:
         raise credentials_exception
+    from yuxi.modules.identity.repositories.users import UserRepository
+
+    if await UserRepository(db).is_yudao_managed(user):
+        raise HTTPException(status_code=403, detail="请使用芋道工作台登录")
     if user.user_kind == "end_user":
         raise HTTPException(status_code=403, detail="终端用户只能通过 Public API 使用")
     if user.is_login_locked():
