@@ -4,7 +4,7 @@
 
 基于 Yuxi 的 Python Agent 引擎工程。Java 接入服务通过 Yuxi API 发起运行，worker 执行知识检索和工具调用。
 
-芋道托管开发版由 System 建人和授权，工作台、创作坊与助手在员工首次访问时分配引擎资源身份。部署同一版本的 app-init、API 和 worker，先运行 app-init 初始化或升级 PostgreSQL。此开发版的业务 schema 为 3，知识库 schema 为 2。公开标签 `v0.1.0` 的业务 schema 为 2。[托管身份、执行授权与回执设计](docs/develop-guides/decisions/implemented/2026-12-06-managed-yudao-execution.md) · [工程测试规范](docs/develop-guides/testing-guidelines.md)
+v0.2.0 的托管模式由 System 建人和授权，工作台、创作坊与助手在员工首次访问时分配引擎资源身份。部署同一版本的 app-init、API 和 worker，先运行 app-init 初始化或升级 PostgreSQL。v0.2.0 的业务 schema 为 3，知识库 schema 为 2。公开标签 `v0.1.0` 的业务 schema 为 2。[托管身份、执行授权与回执设计](docs/develop-guides/decisions/implemented/2026-12-06-managed-yudao-execution.md) · [工程测试规范](docs/develop-guides/testing-guidelines.md)
 
 ![Yuxi：可私有部署的多租户知识智能体平台](https://oss-img.xerrors.cn/posts/2026/08/20260818-151118-mac-1787037059154-8c08f48c.png)
 

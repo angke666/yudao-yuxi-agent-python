@@ -100,6 +100,31 @@ async def test_schema_migration_lock_serializes_real_postgres_sessions() -> None
         await engine.dispose()
 
 
+async def test_v2_upgrade_preserves_users_and_can_be_repeated():
+    """2→3 新增回执对象，重跑保留既有账号和已安装的表。"""
+    schema, admin, engine, manager = await _create_isolated_manager("pytest_v2_meter")
+    try:
+        await create_business_tables(manager)
+        await create_schema_version_table(manager)
+        for domain in ("business", "knowledge"):
+            await record_schema_version(manager, domain, 2)
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO users (username,uid,password_hash,role,login_failed_count,is_deleted) "
+                    "VALUES ('retained','retained','original','user',0,0)"
+                )
+            )
+        await schema_bootstrap.initialize_schema(manager)
+        await schema_bootstrap.initialize_schema(manager)
+        assert await get_schema_versions(manager) == {"business": 3, "knowledge": 2}
+        async with engine.begin() as conn:
+            assert await conn.scalar(text("SELECT password_hash FROM users WHERE uid='retained'")) == "original"
+            assert await conn.scalar(text("SELECT COUNT(*) FROM yudao_model_receipts")) == 0
+    finally:
+        await _drop_isolated_schema(schema, admin, engine)
+
+
 async def test_fresh_business_schema_contains_input_lifecycle_without_request_table() -> None:
     """新环境直接建立 Input、Receipt、Turn 和 Run 当前结构，不执行历史补列。"""
     schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("pytest_agent_schema")
@@ -129,7 +154,8 @@ async def test_fresh_business_schema_contains_input_lifecycle_without_request_ta
                 (
                     await connection.execute(
                         text(
-                            "SELECT column_name FROM information_schema.columns WHERE table_schema = :schema AND table_name = 'agent_inputs'"
+                            "SELECT column_name FROM information_schema.columns WHERE table_schema = :schema AND "
+                            "table_name = 'agent_inputs'"
                         ),
                         {"schema": schema},
                     )
@@ -137,13 +163,15 @@ async def test_fresh_business_schema_contains_input_lifecycle_without_request_ta
             )
             execution_seq_nullable = await connection.scalar(
                 text(
-                    "SELECT is_nullable FROM information_schema.columns WHERE table_schema = :schema AND table_name = 'agent_runs' AND column_name = 'execution_seq'"
+                    "SELECT is_nullable FROM information_schema.columns WHERE table_schema = :schema AND "
+                    "table_name = 'agent_runs' AND column_name = 'execution_seq'"
                 ),
                 {"schema": schema},
             )
             execution_seq_default = await connection.scalar(
                 text(
-                    "SELECT column_default FROM information_schema.columns WHERE table_schema = :schema AND table_name = 'agent_runs' AND column_name = 'execution_seq'"
+                    "SELECT column_default FROM information_schema.columns WHERE table_schema = :schema AND "
+                    "table_name = 'agent_runs' AND column_name = 'execution_seq'"
                 ),
                 {"schema": schema},
             )
@@ -176,7 +204,7 @@ async def test_fresh_business_schema_contains_input_lifecycle_without_request_ta
             "thread_id",
         } <= input_columns
         assert "conversation_thread_id" not in input_columns
-        assert BUSINESS_SCHEMA_VERSION == 2
+        assert BUSINESS_SCHEMA_VERSION == 3
         assert KNOWLEDGE_SCHEMA_VERSION == 2
     finally:
         await _drop_isolated_schema(schema, admin_engine, scoped_engine)
@@ -197,7 +225,8 @@ async def test_knowledge_child_cannot_cross_database_boundaries() -> None:
             async with scoped_engine.begin() as connection:
                 await connection.execute(
                     text(
-                        "INSERT INTO knowledge_chunks (chunk_id, file_id, kb_id, chunk_index, content) VALUES ('chunk-cross', 'file-a', 'kb-b', 0, 'invalid')"
+                        "INSERT INTO knowledge_chunks (chunk_id, file_id, kb_id, chunk_index, content) VALUES "
+                        "('chunk-cross', 'file-a', 'kb-b', 0, 'invalid')"
                     )
                 )
     finally:
@@ -275,7 +304,8 @@ async def test_open_attempt_is_unique_in_fresh_business_schema() -> None:
         async with scoped_engine.begin() as connection:
             await connection.execute(
                 text(
-                    "UPDATE agent_runs SET session_record_id = (SELECT id FROM sessions WHERE thread_id = 'constraint-thread') WHERE id = 'constraint-run'"
+                    "UPDATE agent_runs SET session_record_id = (SELECT id FROM sessions WHERE thread_id = "
+                    "'constraint-thread') WHERE id = 'constraint-run'"
                 )
             )
             message_id = await connection.scalar(
@@ -308,7 +338,8 @@ async def test_open_attempt_is_unique_in_fresh_business_schema() -> None:
         async with scoped_engine.begin() as connection:
             await connection.execute(
                 text(
-                    "INSERT INTO agent_run_attempts (run_id, attempt_no, worker_id, started_at) VALUES ('constraint-run', 1, 'worker-a', CURRENT_TIMESTAMP)"
+                    "INSERT INTO agent_run_attempts (run_id, attempt_no, worker_id, started_at) VALUES "
+                    "('constraint-run', 1, 'worker-a', CURRENT_TIMESTAMP)"
                 )
             )
 
@@ -316,7 +347,8 @@ async def test_open_attempt_is_unique_in_fresh_business_schema() -> None:
             async with scoped_engine.begin() as connection:
                 await connection.execute(
                     text(
-                        "INSERT INTO agent_run_attempts (run_id, attempt_no, worker_id, started_at) VALUES ('constraint-run', 2, 'worker-b', CURRENT_TIMESTAMP)"
+                        "INSERT INTO agent_run_attempts (run_id, attempt_no, worker_id, started_at) VALUES "
+                        "('constraint-run', 2, 'worker-b', CURRENT_TIMESTAMP)"
                     )
                 )
     finally:
@@ -448,7 +480,8 @@ async def test_background_job_baseline_replaces_task_table_and_knowledge_owner_c
                 (
                     await connection.execute(
                         text(
-                            "SELECT column_name FROM information_schema.columns WHERE table_schema = :schema AND table_name = 'knowledge_files'"
+                            "SELECT column_name FROM information_schema.columns WHERE table_schema = :schema AND "
+                            "table_name = 'knowledge_files'"
                         ),
                         {"schema": schema},
                     )
@@ -458,7 +491,8 @@ async def test_background_job_baseline_replaces_task_table_and_knowledge_owner_c
                 (
                     await connection.execute(
                         text(
-                            "SELECT constraint_name FROM information_schema.table_constraints WHERE table_schema = :schema AND table_name = 'background_jobs'"
+                            "SELECT constraint_name FROM information_schema.table_constraints WHERE table_schema = "
+                            ":schema AND table_name = 'background_jobs'"
                         ),
                         {"schema": schema},
                     )
@@ -565,7 +599,8 @@ async def test_mcp_credential_upgrade_is_explicit_and_preserves_existing_data(ve
                 (
                     await conn.execute(
                         text(
-                            "SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='mcp_servers'"
+                            "SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() "
+                            "AND table_name='mcp_servers'"
                         )
                     )
                 )
