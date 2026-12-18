@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ref } from 'vue'
+import { createApp, ref } from 'vue'
 import { createPinia, disposePinia } from 'pinia'
 import { createTestServer } from '../helpers/createTestServer.js'
 
 /** 使用真实响应式 Store，隔离浏览器偏好与持久化边界。 */
-async function fixture(saved = null, preferredDark = false) {
+async function fixture(saved = null, preferredDark = false, hostTheme = null) {
   const systemDark = ref(preferredDark)
   const storage = new Map(saved === null ? [] : [['theme', saved]])
   const classes = new Set()
@@ -34,7 +34,16 @@ async function fixture(saved = null, preferredDark = false) {
   })
   const { useThemeStore } = await server.ssrLoadModule('/src/shared/model/theme.js')
   const pinia = createPinia()
-  const store = useThemeStore(pinia)
+  let store
+  if (hostTheme) {
+    // 宿主通过 themeEnvironment 注入；Store 需在 app 上下文中解析 inject。
+    const app = createApp({ render: () => null })
+    app.use(pinia)
+    app.provide('themeEnvironment', { element: document.documentElement, storage: globalThis.localStorage, theme: hostTheme })
+    store = app.runWithContext(() => useThemeStore(pinia))
+  } else {
+    store = useThemeStore(pinia)
+  }
   return { store, systemDark, storage, classes, dispose: async () => { disposePinia(pinia); await server.close(); delete globalThis.__themeTest; delete globalThis.localStorage; delete globalThis.document; delete globalThis.getComputedStyle } }
 }
 
@@ -84,5 +93,25 @@ test('重载保留三种选择，默认浅色，auto 初始化解析浏览器偏
         await f.dispose()
       }
     }
+  }
+})
+
+test('嵌入芋道时明暗跟随宿主，不读写本地主题偏好', async () => {
+  let listener
+  const host = { dark: true, isDark: () => host.dark, subscribe: (fn) => { listener = fn; return () => {} } }
+  const f = await fixture('light', false, host)
+  try {
+    assert.equal(f.store.hostControlled, true)
+    assert.equal(f.store.isDark, true, '初始值取宿主而非本地保存的 light')
+    assert.equal(f.classes.has('dark'), true)
+    listener(false)
+    assert.equal(f.store.isDark, false)
+    assert.equal(f.classes.has('dark'), false)
+    f.store.setTheme('dark')
+    f.store.toggleTheme()
+    assert.equal(f.store.isDark, false, '宿主控制时本地切换无效')
+    assert.equal(f.storage.get('theme'), 'light', '宿主控制时不写本地偏好')
+  } finally {
+    await f.dispose()
   }
 })

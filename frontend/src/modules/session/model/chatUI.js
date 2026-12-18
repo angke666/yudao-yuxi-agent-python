@@ -1,4 +1,4 @@
-import { nativeStorage } from '../../../apis/hosted_transport.js'
+import { nativeStorage } from '../../../shared/lib/hosting.js'
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { useUserStore } from '@/modules/identity'

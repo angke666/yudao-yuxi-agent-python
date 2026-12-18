@@ -5,7 +5,7 @@ from __future__ import annotations
 import mimetypes
 from pathlib import PurePosixPath
 
-from yuxi.shared.files import MAX_FILE_PREVIEW_BYTES, PreviewResult, detect_media_type
+from yuxi.shared.files import MAX_FILE_PREVIEW_BYTES, RASTER_IMAGE_EXTENSIONS, PreviewResult, detect_media_type
 
 MAX_TEXT_PREVIEW_CHARS = 250_000
 
@@ -114,6 +114,10 @@ def detect_preview_type(path: str, raw_content: bytes) -> tuple[str, bool, str |
         return "html", True, None
     if suffix in _TEXT_EXTENSIONS:
         return "text", True, None
+    if not suffix:
+        media_type = detect_media_type(path, raw_content)
+        if media_type in RASTER_IMAGE_EXTENSIONS:
+            return "image", True, None
     if b"\x00" in head:
         return "unsupported", False, "当前文件是二进制文件，暂不支持预览"
     if any(head.startswith(signature) for signature in _BINARY_SIGNATURES):

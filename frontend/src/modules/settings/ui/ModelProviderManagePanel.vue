@@ -1,5 +1,5 @@
 <script setup>
-import { granted } from '@/apis/hosted_transport'
+import { granted } from '@/shared/lib/hosting'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import {

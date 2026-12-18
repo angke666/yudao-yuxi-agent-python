@@ -1,5 +1,5 @@
 import { useInfoStore } from '@/modules/settings/model/info'
-import { setHostBridge, nativeStorage } from '../apis/hosted_transport.js'
+import { setHostBridge, nativeStorage } from '../shared/lib/hosting.js'
 import { createApp, h } from 'vue'
 import { createPinia } from 'pinia'
 import { createPersistedState } from 'pinia-plugin-persistedstate'
@@ -25,7 +25,12 @@ export async function mountStudio(target, bridge, entry = '/agent') {
   setHostBridge(bridge)
   const router = createNativeRouter()
   const app = createApp(App)
-  if (bridge) app.provide('themeEnvironment', { element: bridge.element, storage: nativeStorage('localStorage') })
+  if (bridge)
+    app.provide('themeEnvironment', {
+      element: bridge.element,
+      storage: nativeStorage('localStorage'),
+      theme: bridge.theme || null
+    })
   const pinia = createPinia()
   pinia.use(createPersistedState({ storage: nativeStorage('localStorage') }))
 

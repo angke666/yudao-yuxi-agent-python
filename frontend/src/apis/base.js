@@ -1,4 +1,4 @@
-import { nativeFetch } from './hosted_transport'
+import { nativeFetch } from './hosted_transport.js'
 import {
   assertApiAdminPermission,
   assertApiSuperAdminPermission,

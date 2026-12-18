@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from yuxi.infrastructure.postgres.connection import postgres_conninfo
 from yuxi.modules.agents.models.sandbox import UserSandbox
-from yuxi.infrastructure.postgres.schema import BUSINESS_SCHEMA_VERSION, KNOWLEDGE_SCHEMA_VERSION
+from yuxi.infrastructure.postgres.schema import BUSINESS_SCHEMA_VERSION, KNOWLEDGE_SCHEMA_VERSION, YUDAO_SCHEMA_VERSION
 from yuxi.migrations import main as schema_bootstrap
 from yuxi.migrations.schema import (
     create_business_tables,
@@ -117,10 +117,142 @@ async def test_v2_upgrade_preserves_users_and_can_be_repeated():
             )
         await schema_bootstrap.initialize_schema(manager)
         await schema_bootstrap.initialize_schema(manager)
-        assert await get_schema_versions(manager) == {"business": 3, "knowledge": 2}
+        assert await get_schema_versions(manager) == {"business": 3, "knowledge": 2, "yudao": YUDAO_SCHEMA_VERSION}
         async with engine.begin() as conn:
             assert await conn.scalar(text("SELECT password_hash FROM users WHERE uid='retained'")) == "original"
             assert await conn.scalar(text("SELECT COUNT(*) FROM yudao_model_receipts")) == 0
+    finally:
+        await _drop_isolated_schema(schema, admin, engine)
+
+
+async def test_v2_upgrade_drops_legacy_trigger_view_and_functions():
+    """v0.2.0 旧库的触发器、视图和函数在升级时真实删除，旧回执保留并补上主体类型列。"""
+    schema, admin, engine, manager = await _create_isolated_manager("pytest_legacy_meter")
+    try:
+        await create_business_tables(manager)
+        await create_schema_version_table(manager)
+        await record_schema_version(manager, "business", 3)
+        await record_schema_version(manager, "knowledge", 2)
+        terminal = "','".join(["completed", "failed", "cancelled", "interrupted", "yielded"])
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("""
+                CREATE TABLE yudao_model_receipts (
+                    id BIGSERIAL PRIMARY KEY, uid VARCHAR NOT NULL, thread_id VARCHAR NOT NULL,
+                    run_id VARCHAR NOT NULL, operation_id VARCHAR NOT NULL, usage JSONB,
+                    revision BIGINT NOT NULL DEFAULT 1, pending BOOLEAN NOT NULL DEFAULT TRUE,
+                    UNIQUE (run_id,operation_id))
+                """)
+            )
+            await conn.execute(
+                text(f"""
+                CREATE VIEW yudao_model_facts AS
+                SELECT u.uid, r.thread_id, r.id AS run_id, m.operation_id, m.usage
+                FROM messages m JOIN agent_runs r ON r.id=m.run_id
+                JOIN users u ON u.uid=r.uid JOIN oidc_identities i ON i.user_id=u.id
+                WHERE i.issuer LIKE 'urn:yudao:tenant:%' AND r.status IN ('{terminal}')
+                """)
+            )
+            await conn.execute(
+                text("""
+                CREATE FUNCTION yudao_record_run(source_run varchar) RETURNS void LANGUAGE sql AS $$
+                INSERT INTO yudao_model_receipts(uid,thread_id,run_id,operation_id,usage)
+                SELECT uid,thread_id,run_id,operation_id,usage FROM yudao_model_facts WHERE run_id=source_run
+                ON CONFLICT (run_id,operation_id) DO NOTHING $$""")
+            )
+            await conn.execute(
+                text("""
+                CREATE FUNCTION yudao_on_run_settled() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM yudao_record_run(NEW.id); RETURN NEW; END $$""")
+            )
+            await conn.execute(
+                text("""
+                CREATE TRIGGER yudao_meter_run AFTER INSERT OR UPDATE OF status ON agent_runs
+                FOR EACH ROW WHEN (NEW.status IN ('completed')) EXECUTE FUNCTION yudao_on_run_settled()""")
+            )
+            await conn.execute(
+                text("""
+                INSERT INTO users (username,uid,password_hash,role,login_failed_count,is_deleted)
+                VALUES ('legacy','oidc:legacy','x','user',0,0)""")
+            )
+            await conn.execute(
+                text("""
+                INSERT INTO yudao_model_receipts(uid,thread_id,run_id,operation_id,usage)
+                VALUES ('oidc:legacy','thread-legacy','run-legacy','op-legacy','{}'::jsonb)""")
+            )
+        await schema_bootstrap.initialize_schema(manager)
+        await require_current_schema(manager)
+        assert await get_schema_versions(manager) == {"business": 3, "knowledge": 2, "yudao": 3}
+        async with engine.connect() as conn:
+            triggers = (
+                (await conn.execute(text("SELECT tgname FROM pg_trigger WHERE tgname LIKE 'yudao_%' AND NOT tgisinternal"))).scalars().all()
+            )
+            view = await conn.scalar(text("SELECT to_regclass('yudao_model_facts') IS NOT NULL"))
+            functions = (await conn.execute(text("SELECT proname FROM pg_proc WHERE proname LIKE 'yudao_%'"))).scalars().all()
+            row = (
+                await conn.execute(text("SELECT subject_kind,end_user_id FROM yudao_model_receipts WHERE operation_id='op-legacy'"))
+            ).one()
+        assert triggers == [] and view is False and functions == []
+        assert row.subject_kind == "managed" and row.end_user_id is None
+    finally:
+        await _drop_isolated_schema(schema, admin, engine)
+
+
+async def test_v020_upgrade_keeps_legacy_receipt_keys_and_moves_meter_to_yudao_domain():
+    """v0.2.0 把回执记在 business=3 上；升级归还独立 yudao 域，旧回执的 (run_id, operation_id) 不变。"""
+    from yuxi.migrations.managed_usage import install_managed_usage
+    from yuxi.modules.agents.services.managed_usage import tenant_usage_page
+
+    schema, admin, engine, manager = await _create_isolated_manager("pytest_v020_meter")
+    try:
+        await create_business_tables(manager)
+        await create_schema_version_table(manager)
+        await record_schema_version(manager, "business", 3)
+        await record_schema_version(manager, "knowledge", 2)
+        async with engine.begin() as conn:
+            await install_managed_usage(conn)
+            await conn.execute(
+                text(
+                    "INSERT INTO users (username,uid,password_hash,role,login_failed_count,is_deleted) "
+                    "VALUES ('meter','oidc:x','x','user',0,0)"
+                )
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO oidc_identities (user_id,issuer,subject) "
+                    "SELECT id,'urn:yudao:tenant:21','27:studio' FROM users WHERE uid='oidc:x'"
+                )
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO yudao_model_receipts(uid,thread_id,run_id,operation_id) VALUES ('oidc:x','t-legacy','legacy-uuid','title')"
+                )
+            )
+        await schema_bootstrap.initialize_schema(manager)
+        await schema_bootstrap.initialize_schema(manager)
+        await require_current_schema(manager)
+        assert await get_schema_versions(manager) == {"business": 3, "knowledge": 2, "yudao": YUDAO_SCHEMA_VERSION}
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO yudao_model_receipts(uid,thread_id,run_id,operation_id,purpose) "
+                    "VALUES ('oidc:x','t-new',NULL,'op-1','title')"
+                )
+            )
+            with pytest.raises(IntegrityError):
+                async with conn.begin_nested():
+                    await conn.execute(
+                        text(
+                            "INSERT INTO yudao_model_receipts(uid,thread_id,run_id,operation_id,purpose) "
+                            "VALUES ('oidc:x','t-new',NULL,'op-1','summary')"
+                        )
+                    )
+        # 经产品读取路径回读：旧回执的键保持原样，新辅助回执以 aux- 前缀补出可去重的运行号。
+        async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+            page = await tenant_usage_page(db, "21")
+        keys = {(entry["session"], entry["run_id"], entry["operation_id"], entry["purpose"]) for entry in page["data"]}
+        assert ("t-legacy", "legacy-uuid", "title", None) in keys
+        assert ("t-new", "aux-op-1", "op-1", "title") in keys
     finally:
         await _drop_isolated_schema(schema, admin, engine)
 
@@ -385,6 +517,7 @@ async def test_failed_fresh_initialization_cleans_checkpoint_tables_and_can_retr
         assert await get_schema_versions(manager) == {
             "business": BUSINESS_SCHEMA_VERSION,
             "knowledge": KNOWLEDGE_SCHEMA_VERSION,
+            "yudao": YUDAO_SCHEMA_VERSION,
         }
     finally:
         await _drop_isolated_schema(schema, admin, engine)
@@ -451,10 +584,15 @@ async def test_schema_version_is_persisted_and_runtime_validation_fails_closed()
             await require_current_schema(manager)
 
         await record_schema_version(manager, "knowledge", KNOWLEDGE_SCHEMA_VERSION)
+        with pytest.raises(RuntimeError, match="yudao=missing"):
+            await require_current_schema(manager)
+
+        await record_schema_version(manager, "yudao", YUDAO_SCHEMA_VERSION)
         await require_current_schema(manager)
         assert await get_schema_versions(manager) == {
             "business": BUSINESS_SCHEMA_VERSION,
             "knowledge": KNOWLEDGE_SCHEMA_VERSION,
+            "yudao": YUDAO_SCHEMA_VERSION,
         }
     finally:
         await _drop_isolated_schema(schema, admin_engine, scoped_engine)
@@ -522,7 +660,11 @@ async def test_fresh_initializer_creates_complete_baseline_and_restarts_without_
         await pool.open()
         await schema_bootstrap.initialize_schema(manager)
         await require_current_schema(manager)
-        assert await get_schema_versions(manager) == {"business": BUSINESS_SCHEMA_VERSION, "knowledge": KNOWLEDGE_SCHEMA_VERSION}
+        assert await get_schema_versions(manager) == {
+            "business": BUSINESS_SCHEMA_VERSION,
+            "knowledge": KNOWLEDGE_SCHEMA_VERSION,
+            "yudao": YUDAO_SCHEMA_VERSION,
+        }
         async with engine.connect() as conn:
             tables = set((await conn.execute(text("SELECT tablename FROM pg_tables WHERE schemaname = current_schema()"))).scalars())
             assert {"user_sandboxes", "sandbox_commands", "checkpoints", "checkpoint_blobs", "checkpoint_writes"} <= tables

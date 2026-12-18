@@ -1,23 +1,9 @@
-/** Host identity is read for each request and never persisted as a Yuxi credential. */
-let bridge
-export function setHostBridge(value) {
-  bridge = value
-}
-export function isHosted() {
-  return !!bridge
-}
-export function hostHeaders() {
-  return bridge ? bridge.headers() : {}
-}
-export function nativeUrl(path) {
-  if (!bridge) return path
-  const url = new URL(path, location.origin)
-  if (url.origin !== location.origin || !url.pathname.startsWith('/api/'))
-    throw new Error('工作台请求地址无效')
-  return '/admin-api/ai-platform/studio' + url.pathname + url.search
-}
+/** 嵌入模式的 HTTP 传输：每次请求读取宿主身份头，经芋道代理转发，不持久化 Yuxi 凭据。 */
+import { hostHeaders, nativeUrl } from './hosted.js'
+import { isHosted } from '../shared/lib/hosting.js'
+
 export function nativeFetch(path, options = {}) {
-  if (!bridge) {
+  if (!isHosted()) {
     if (import.meta.env?.MODE === 'yudao') throw new Error('工作台已关闭')
     return fetch(path, options)
   }
@@ -25,6 +11,8 @@ export function nativeFetch(path, options = {}) {
   for (const [key, value] of Object.entries(hostHeaders())) headers.set(key, value)
   return fetch(nativeUrl(path), { ...options, headers, redirect: 'error' }).then(
     async (response) => {
+      // 芋道框架在安全过滤器层拒绝（未登录、无菜单权限）时以 HTTP 200 + CommonResult 返回，早于工作台代理；
+      // 这里把它还原为对应状态码。代理自身的错误已按真实状态码返回，并以 X-Yuxi-Native 标记引擎原始响应。
       if (
         response.ok &&
         !response.headers.has('X-Yuxi-Native') &&
@@ -49,64 +37,4 @@ export function nativeFetch(path, options = {}) {
       return response
     }
   )
-}
-
-export function hostContext() {
-  return bridge
-}
-export function featureFor(route) {
-  const tab = route.query?.tab
-  if (route.path.startsWith('/station/')) return route.path.slice('/station/'.length)
-  if (route.path.startsWith('/agent-manage'))
-    return (
-      { providers: 'models', schedules: 'schedules', integration: 'integration' }[tab] || 'agents'
-    )
-  if (
-    route.path.startsWith('/extensions/knowledge-bases/') &&
-    (route.path.includes('/evaluation/') || route.query.section === 'evaluation')
-  )
-    return 'evaluation'
-  if (route.path.startsWith('/extensions/knowledge-bases/')) return 'knowledge'
-  if (route.path.startsWith('/extensions/mcp/')) return 'mcp'
-  if (route.path.startsWith('/extensions/skill/')) return 'skills'
-  if (route.path === '/extensions') return tab || 'knowledge'
-  if (route.path === '/workspace') return 'space'
-  if (route.path === '/dashboard') return tab === 'feedback' ? 'feedback' : 'analytics'
-  if (route.path === '/agent' || route.path.startsWith('/agent/')) return 'chat'
-  return null
-}
-
-// Storage objects retain the identity for which the owning store was created.
-export function nativeStorage(kind) {
-  const storage = globalThis[kind]
-  if (!bridge) return storage
-  const prefix = 'studio:' + bridge.scope + ':'
-  const keys = () =>
-    Array.from({ length: storage.length }, (_, i) => storage.key(i)).filter((k) =>
-      k?.startsWith(prefix)
-    )
-  return {
-    get length() {
-      return keys().length
-    },
-    key(i) {
-      return keys()[i]?.slice(prefix.length) ?? null
-    },
-    getItem(k) {
-      return storage.getItem(prefix + k)
-    },
-    setItem(k, v) {
-      storage.setItem(prefix + k, v)
-    },
-    removeItem(k) {
-      storage.removeItem(prefix + k)
-    },
-    clear() {
-      for (const k of keys()) storage.removeItem(k)
-    }
-  }
-}
-
-export function granted(section, action = 'view') {
-  return !bridge || bridge.grants.includes(section + ':' + action)
 }

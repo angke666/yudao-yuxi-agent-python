@@ -42,7 +42,7 @@ async def test_runtime_rejects_missing_or_incompatible_schema_versions(monkeypat
     monkeypatch.setattr(schema_versions, "get_schema_versions", versions)
     manager = object()
 
-    with pytest.raises(RuntimeError, match=r"business=missing .*knowledge=missing"):
+    with pytest.raises(RuntimeError, match=r"business=missing .*knowledge=missing.*yudao=missing"):
         await schema_versions.require_current_schema(manager)
 
     versions.return_value = {"business": 99, "knowledge": schema_versions.KNOWLEDGE_SCHEMA_VERSION}
@@ -53,6 +53,10 @@ async def test_runtime_rejects_missing_or_incompatible_schema_versions(monkeypat
         "business": schema_versions.BUSINESS_SCHEMA_VERSION,
         "knowledge": schema_versions.KNOWLEDGE_SCHEMA_VERSION,
     }
+    with pytest.raises(RuntimeError, match="yudao=missing"):
+        await schema_versions.require_current_schema(manager)
+
+    versions.return_value["yudao"] = schema_versions.YUDAO_SCHEMA_VERSION
     await schema_versions.require_current_schema(manager)
 
 

@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuxi.modules.agents.models.messages import MODEL_AUDIT_MESSAGE_TYPE, Message
+from yuxi.modules.agents.repositories.managed_receipts import record_managed_receipts
 from yuxi.modules.agents.repositories.runs import AgentRunRepository
 
 
@@ -118,6 +119,7 @@ class ModelMessageAuditRepository:
         message.usage = normalized_usage
         message.extra_metadata = {**dict(message.extra_metadata or {}), **dict(metadata or {})}
         await self.db.flush()
+        await record_managed_receipts(self.db, run_id)
         await self.db.refresh(message)
         return message
 

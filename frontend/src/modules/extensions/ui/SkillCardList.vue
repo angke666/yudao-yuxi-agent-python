@@ -505,8 +505,7 @@
 </template>
 
 <script setup>
-import { granted } from '@/apis/hosted_transport'
-import { nativeStorage } from '@/apis/hosted_transport'
+import { granted, nativeStorage } from '@/shared/lib/hosting'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'

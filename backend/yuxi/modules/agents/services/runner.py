@@ -601,7 +601,7 @@ async def _process_agent_run(ctx, run_id: str, execution_timeout: asyncio.Timeou
 
             await run_ctx.start()
             if run_type == "chat":
-                start_session_title(thread_id=thread_id, uid=uid, app_id=run.app_id, content=input_messages[0].content)
+                start_session_title(thread_id=thread_id, uid=uid, app_id=run.app_id, content=input_messages[0].content, run_id=run.id)
             # 准备配置期间也续租；manifest 提交成功前不得开始构图执行。
             try:
                 prepared_execution = await prepare_and_record_run_execution(

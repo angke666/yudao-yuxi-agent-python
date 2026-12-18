@@ -1,30 +1,29 @@
 """Resolve a short-lived request-bound principal from the tenant's private Yudao service."""
 
-import hashlib
-import os
 from uuid import UUID
 
 import jwt
 from fastapi import HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm.attributes import set_committed_value
 
 from yuxi.infrastructure.redis.manager import get_async_redis_client
+from yuxi.infrastructure.runtime_settings import get_studio_bridge_settings
 from yuxi.modules.identity.models import User
-from yuxi.modules.identity.oidc import OIDCConfig
-from yuxi.modules.identity.repositories.oidc import OIDCRepository
-from yuxi.modules.identity.services.yudao_execution import department_name, sync_department
+from yuxi.modules.identity.repositories.users import DELEGATED_PRINCIPAL, apply_delegated_role
+from yuxi.modules.identity.services.yudao_execution import managed_uid, provision_managed_employee
+from yuxi.shared.errors import PermissionDeniedError
 
 
 async def verify_studio_assertion(request: Request, assertion: str, *, metering: bool = False) -> dict:
     """校验目标实例、请求路径和一次性服务委托。"""
-    secret = os.environ.get("YUXI_STUDIO_SIGNING_KEY", "")
-    tenant = os.environ.get("YUXI_STUDIO_TENANT_ID", "")
-    instance = os.environ.get("YUXI_INSTANCE_ID", "")
+    settings = get_studio_bridge_settings()
     denied = HTTPException(403, "工作台身份授权无效")
-    if len(secret) < 32 or not tenant or not instance:
+    if settings is None:
         raise denied
+    # 计量与员工委托使用不同密钥：任一密钥泄露都不能冒充另一类调用。
+    secret = settings.meter_key if metering else settings.signing_key
+    tenant, instance = settings.tenant_id, settings.instance_id
     target = request.scope["raw_path"].decode("ascii")
     if request.scope["query_string"]:
         target += "?" + request.scope["query_string"].decode("ascii")
@@ -69,23 +68,17 @@ async def resolve_studio_principal(request: Request, assertion: str, db: AsyncSe
             raise denied
         if space != "studio" and (claims["role"] != "user" or not path.startswith("/api/v1/agents/")):
             raise denied
-        issuer = f"urn:yudao:tenant:{claims['tenant']}"
-        subject = f"{claims['employee']}:{space}"
-        expected = "oidc:" + hashlib.sha256((issuer + "\0" + subject).encode()).hexdigest()
-        if claims["sub"] != expected:
+        if claims["sub"] != managed_uid(f"urn:yudao:tenant:{claims['tenant']}", f"{claims['employee']}:{space}"):
             raise denied
-        repo = OIDCRepository(db)
-        department = department_name(tenant=str(claims["tenant"]), employee=str(claims["employee"]), department=claims.get("department"))
-        config = OIDCConfig(issuer_url=issuer, default_department=department)
-        await repo.lock_provider(issuer)
-        _, user = await repo.resolve_user(config, {"sub": subject}, {"name": f"员工 {claims['employee']}"})
-        if user.uid != expected or user.role != "user":
-            raise denied
-        await sync_department(db, user, department)
-        await db.commit()
-        # 角色上限仅作用于当前请求。避免 ORM 将代理的工作台权限写入本地账号。
-        db.info["yudao_principal"] = (user.uid, claims["role"])
-        set_committed_value(user, "role", claims["role"])
+        try:
+            user = await provision_managed_employee(
+                db, tenant=claims["tenant"], employee=claims["employee"], space=space, department=claims.get("department")
+            )
+        except PermissionDeniedError as exc:
+            raise denied from exc
+        # 角色上限仅作用于当前请求；会话内任何重新加载都由仓储层的加载事件套回，且不会写入本地账号。
+        db.info[DELEGATED_PRINCIPAL] = (user.uid, claims["role"])
+        apply_delegated_role(db.sync_session, user)
         if space != "studio":
             request.state.managed_app = space
             request.state.app_id = space

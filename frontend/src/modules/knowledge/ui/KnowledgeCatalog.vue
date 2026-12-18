@@ -118,7 +118,7 @@
 </template>
 
 <script setup>
-import { granted } from '@/apis/hosted_transport'
+import { granted } from '@/shared/lib/hosting'
 import { ref, onMounted, reactive, watch, computed } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { storeToRefs } from 'pinia'

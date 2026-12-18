@@ -92,7 +92,7 @@
 </template>
 
 <script setup>
-import { isHosted } from '@/apis/hosted_transport'
+import { isHosted } from '@/shared/lib/hosting'
 import { computed, inject, ref, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { message } from 'ant-design-vue'

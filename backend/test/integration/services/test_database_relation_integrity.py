@@ -271,6 +271,7 @@ async def test_killed_fresh_initializer_is_recoverable_without_adopting_old_data
         get_schema_versions,
         BUSINESS_SCHEMA_VERSION,
         KNOWLEDGE_SCHEMA_VERSION,
+        YUDAO_SCHEMA_VERSION,
     )
 
     schema, admin, engine, manager = await _create_isolated_manager("pytest_killed_initializer")
@@ -311,6 +312,7 @@ async def test_killed_fresh_initializer_is_recoverable_without_adopting_old_data
         assert await get_schema_versions(manager) == {
             "business": BUSINESS_SCHEMA_VERSION,
             "knowledge": KNOWLEDGE_SCHEMA_VERSION,
+            "yudao": YUDAO_SCHEMA_VERSION,
         }
     finally:
         await _drop_isolated_schema(schema, admin, engine)

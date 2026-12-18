@@ -9,6 +9,7 @@ Yuxi 是基于 LangGraph、FastAPI、Vue 和多种持久化服务构建的知识
 - 跨模块设计或实现、改变状态/权限/持久化/外部副作用，或需要选择架构方案：先读 [ARCHITECTURE.md](ARCHITECTURE.md)；非平凡变更再读 [Yuxi Spec Loop](docs/develop-guides/spec-loop.md) 和[工程信任系统](docs/develop-guides/engineering-trust.md)，涉及测试时读[测试规范](docs/develop-guides/testing-guidelines.md)。
 - 提交或创建 PR 前读取[贡献指南](docs/develop-guides/contributing.md)。只有同时运行多个分支、复用长期数据或处理 Schema 不兼容时，才读取[并行工作树与隔离运行环境](docs/develop-guides/parallel-worktree-environments.md)。
 - 用户在当前任务中的明确要求优先于本文件。
+- 本仓分叉自 `xerrors/Yuxi`，基线 `ba927454`。合并上游前先 `git remote add upstream https://github.com/xerrors/Yuxi.git` 并按[分叉基线清单](docs/develop-guides/decisions/implemented/2026-12-18-upstream-fork-baseline.md)处理「上游修改、本仓删除」的冲突。
 
 ## 任务与决策
 

@@ -123,6 +123,7 @@ async def annotate_turn_references(*, db: AsyncSession, scope: ActorScope, threa
                 uid=scope.uid,
                 thread_id=thread_id,
                 purpose="references",
+                run_id=run.id,
             )
         references = validate_reference_matches(response.text, message.content, sources)
     except (ValidationError, ValueError) as exc:

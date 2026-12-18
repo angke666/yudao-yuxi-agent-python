@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime as dt
 from typing import Annotated, Any
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import event, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import set_committed_value
@@ -15,6 +15,26 @@ from yuxi.infrastructure.postgres.manager import pg_manager
 from yuxi.modules.identity.models import IDENTITY_CHANGE_LOCK_KEY, APIKey, OIDCIdentity, User
 from yuxi.shared.datetime import utc_now
 from yuxi.shared.hashing import hash_id
+
+DELEGATED_PRINCIPAL = "yudao_principal"
+
+
+def apply_delegated_role(session, user: User) -> None:
+    """芋道委托的角色上限只存在于本次会话；任何重新加载都套回上限，且不标记为待写入。"""
+    delegated = session.info.get(DELEGATED_PRINCIPAL) if session is not None else None
+    if delegated and user.uid == delegated[0]:
+        set_committed_value(user, "role", delegated[1])
+
+
+@event.listens_for(User, "load")
+def _delegated_role_on_load(user: User, context) -> None:
+    apply_delegated_role(context.session, user)
+
+
+@event.listens_for(User, "refresh")
+def _delegated_role_on_refresh(user: User, context, attrs) -> None:
+    if attrs is None or "role" in attrs:
+        apply_delegated_role(context.session, user)
 
 
 class UserRepository:
@@ -99,9 +119,6 @@ class UserRepository:
             .with_for_update(read=True)
             .execution_options(populate_existing=True)
         )
-        delegated = self.db_session.info.get("yudao_principal")
-        if user is not None and delegated and delegated[0] == uid:
-            set_committed_value(user, "role", delegated[1])
         return user
 
     async def get_by_id_with_db(self, db: AsyncSession, id: int) -> User | None:

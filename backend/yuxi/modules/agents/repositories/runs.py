@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.modules.agents.models.messages import AUDIT_MESSAGE_TYPES, TOOL_AUDIT_MESSAGE_TYPE, Message
 from yuxi.modules.agents.models.runs import AGENT_RUN_TERMINAL_STATUSES, AgentRun, AgentRunAttempt
 from yuxi.modules.agents.models.turns import AgentTurn
+from yuxi.modules.agents.repositories.managed_receipts import record_managed_receipts
 from yuxi.shared.datetime import utc_now
 
 TERMINAL_RUN_STATUSES = set(AGENT_RUN_TERMINAL_STATUSES)
@@ -329,6 +330,7 @@ class AgentRunRepository:
         run.output_message_id = message_id
         run.updated_at = current_time
         await self.db.flush()
+        await record_managed_receipts(self.db, run.id)
         return run
 
     async def lock_output_persistence(
@@ -586,6 +588,7 @@ class AgentRunRepository:
             now=current_time,
         )
         await self.db.flush()
+        await record_managed_receipts(self.db, run.id)
         return run
 
     async def request_cancel_run(self, *, run_id: str, uid: str) -> tuple[AgentRun | None, list[str]]:
@@ -609,6 +612,7 @@ class AgentRunRepository:
             run.updated_at = current_time
             await self._project_input_delivery_status(run)
             await self.db.flush()
+            await record_managed_receipts(self.db, run.id)
             return
         run.status = "cancel_requested"
         run.updated_at = current_time
@@ -693,6 +697,7 @@ class AgentRunRepository:
             now=current_time,
         )
         await self.db.flush()
+        await record_managed_receipts(self.db, run.id)
         return run, True
 
     async def has_thread_cleanup(self, thread_id: str) -> bool:

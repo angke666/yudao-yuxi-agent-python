@@ -1,4 +1,4 @@
-import { nativeStorage } from '../../../apis/hosted_transport.js'
+import { nativeStorage } from '../../../shared/lib/hosting.js'
 /**
  * 对话输入框草稿的本地存储与线程切换管理。
  *

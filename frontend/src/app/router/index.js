@@ -1,5 +1,4 @@
-import { nativeStorage } from '../../apis/hosted_transport.js'
-import { hostContext, featureFor } from '../../apis/hosted_transport.js'
+import { featureFor, hostContext, nativeStorage } from '../../shared/lib/hosting.js'
 import { createRouter, createWebHistory, createMemoryHistory } from 'vue-router'
 import BlankLayout from '@/app/layouts/BlankLayout.vue'
 import { useUserStore } from '@/modules/identity/model/user'

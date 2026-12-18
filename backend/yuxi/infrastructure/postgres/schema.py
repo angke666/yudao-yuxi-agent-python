@@ -11,6 +11,8 @@ if TYPE_CHECKING:
 
 BUSINESS_SCHEMA_VERSION = 3
 KNOWLEDGE_SCHEMA_VERSION = 2
+# 芋道托管自有表使用独立版本域，避免与上游 business 版本号演进冲突。
+YUDAO_SCHEMA_VERSION = 3
 SCHEMA_VERSION_TABLE = "yuxi_schema_migrations"
 
 
@@ -34,6 +36,7 @@ async def require_current_schema(manager: PostgresManager) -> None:
     required = {
         "business": BUSINESS_SCHEMA_VERSION,
         "knowledge": KNOWLEDGE_SCHEMA_VERSION,
+        "yudao": YUDAO_SCHEMA_VERSION,
     }
     mismatches = [
         f"{domain}={versions.get(domain, 'missing')} (required {version})"

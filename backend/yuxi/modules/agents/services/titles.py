@@ -14,14 +14,14 @@ from yuxi.modules.system.options import system_options
 _tasks: set[asyncio.Task] = set()
 
 
-def start_session_title(*, thread_id: str, uid: str, app_id: str | None, content: str) -> None:
+def start_session_title(*, thread_id: str, uid: str, app_id: str | None, content: str, run_id: str | None = None) -> None:
     """保留后台任务引用，标题调用不进入 Run 的等待或失败路径。"""
-    task = asyncio.create_task(generate_session_title(thread_id=thread_id, uid=uid, app_id=app_id, content=content))
+    task = asyncio.create_task(generate_session_title(thread_id=thread_id, uid=uid, app_id=app_id, content=content, run_id=run_id))
     _tasks.add(task)
     task.add_done_callback(_tasks.discard)
 
 
-async def generate_session_title(*, thread_id: str, uid: str, app_id: str | None, content: str) -> None:
+async def generate_session_title(*, thread_id: str, uid: str, app_id: str | None, content: str, run_id: str | None = None) -> None:
     """领取一次命名资格，事务外生成，并在用户尚未改名时写回。"""
     try:
         async with asyncio.timeout(8):
@@ -57,6 +57,7 @@ async def generate_session_title(*, thread_id: str, uid: str, app_id: str | None
                 uid=uid,
                 thread_id=thread_id,
                 purpose="auto-title",
+                run_id=run_id,
             )
             title = _normalize_generated_title(result.text)
 

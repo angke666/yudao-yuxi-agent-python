@@ -1,4 +1,4 @@
-import { nativeUrl } from '../../../apis/hosted_transport.js'
+import { nativeUrl } from '../../../apis/hosted.js'
 import { computed, nextTick, ref, watch } from 'vue'
 
 const MAX_UPLOAD_CONCURRENCY = 10

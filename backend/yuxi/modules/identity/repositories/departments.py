@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuxi.infrastructure.postgres.manager import pg_manager
@@ -26,6 +27,15 @@ class DepartmentRepository:
 
     def __init__(self, db_session: AsyncSession | None = None):
         self.db_session = db_session
+
+    async def ensure_id(self, name: str, *, description: str) -> int:
+        """并发安全地按名称取得或创建部门，返回部门 ID；需要调用方事务。"""
+        if self.db_session is None:
+            raise RuntimeError("部门写入需要调用方事务")
+        await self.db_session.execute(
+            pg_insert(Department).values(name=name, description=description).on_conflict_do_nothing(index_elements=["name"])
+        )
+        return await self.db_session.scalar(select(Department.id).where(Department.name == name))
 
     async def get_by_id(self, id: int) -> Department | None:
         """根据 ID 获取部门"""

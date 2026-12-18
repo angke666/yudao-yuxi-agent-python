@@ -1,5 +1,5 @@
-import { nativeStorage } from '../../../apis/hosted_transport.js'
-import { isHosted, hostHeaders } from '../../../apis/hosted_transport.js'
+import { hostHeaders } from '@/apis/hosted'
+import { isHosted, nativeStorage } from '../../../shared/lib/hosting.js'
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { authApi } from '@/apis/auth_api'

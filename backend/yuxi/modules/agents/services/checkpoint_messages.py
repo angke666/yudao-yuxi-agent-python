@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuxi.infrastructure.observability.logging import logger
 from yuxi.modules.agents.models.messages import MODEL_AUDIT_MESSAGE_TYPE, Message
+from yuxi.modules.agents.repositories.managed_receipts import record_managed_receipts
 from yuxi.modules.agents.repositories.messages import MessageRepository
 from yuxi.modules.agents.repositories.model_audit import ModelMessageAuditRepository
 from yuxi.modules.agents.repositories.runs import AgentRunRepository
@@ -312,6 +313,7 @@ async def _reconcile_model_audit_message(
         message.finished_at = utc_now()
         metadata["finished_by_reconcile"] = True
     await db.flush()
+    await record_managed_receipts(db, run_id)
     return message
 
 

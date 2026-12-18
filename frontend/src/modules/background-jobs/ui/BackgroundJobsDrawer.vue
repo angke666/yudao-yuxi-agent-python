@@ -119,7 +119,7 @@
 </template>
 
 <script setup>
-import { granted } from '@/apis/hosted_transport'
+import { granted } from '@/shared/lib/hosting'
 import { computed, h, watch, ref } from 'vue'
 import { Modal } from 'ant-design-vue'
 import { useBackgroundJobsStore } from '@/modules/background-jobs/model/jobs'

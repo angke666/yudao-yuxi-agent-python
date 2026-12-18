@@ -100,7 +100,7 @@
 </template>
 
 <script setup>
-import { granted } from '@/apis/hosted_transport'
+import { granted } from '@/shared/lib/hosting'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Modal, message } from 'ant-design-vue'
 import {

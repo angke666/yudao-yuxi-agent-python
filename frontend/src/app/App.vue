@@ -1,5 +1,5 @@
 <script setup>
-import { hostContext } from '@/apis/hosted_transport'
+import { hostContext } from '@/shared/lib/hosting'
 import { onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { setLucideProps } from '@lucide/vue'

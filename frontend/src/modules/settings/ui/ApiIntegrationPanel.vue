@@ -98,7 +98,7 @@
 </template>
 
 <script setup>
-import { isHosted } from '@/apis/hosted_transport'
+import { isHosted } from '@/shared/lib/hosting'
 import { computed, inject, onMounted, ref } from 'vue'
 import { AppWindow, Plus, RefreshCw } from '@lucide/vue'
 import { apikeyApi, publicApiEndpoints } from '@/apis/apikey_api'

@@ -46,7 +46,7 @@
 </template>
 
 <script setup>
-import { granted } from '@/apis/hosted_transport'
+import { granted } from '@/shared/lib/hosting'
 import { computed, ref, watch } from 'vue'
 import { AlertCircle, Check, ChevronDown, Zap } from '@lucide/vue'
 import { mcpApi } from '@/apis/mcp_api'

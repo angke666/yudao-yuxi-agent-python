@@ -1,5 +1,5 @@
 <script setup>
-import { isHosted } from '@/apis/hosted_transport'
+import { isHosted } from '@/shared/lib/hosting'
 import { computed, ref, watch } from 'vue'
 import { onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 

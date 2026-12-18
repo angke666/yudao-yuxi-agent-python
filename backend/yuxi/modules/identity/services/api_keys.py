@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.modules.agents.repositories.input import AgentInputRepository
 from yuxi.modules.identity.models import APIKey, User
 from yuxi.modules.identity.repositories.api_keys import APIKeyRepository
+from yuxi.modules.identity.repositories.users import DELEGATED_PRINCIPAL
 from yuxi.modules.identity.security import AuthUtils
 from yuxi.shared.datetime import coerce_any_to_utc_datetime
 from yuxi.shared.errors import PermissionDeniedError, ResourceNotFoundError
@@ -28,7 +29,7 @@ async def create_api_key(
     try:
         if user_id and user_id != actor.id and actor.role != "superadmin":
             raise PermissionDeniedError("无权为其他用户创建 API Key")
-        if (user_id is None or user_id == actor.id) and db.info.get("yudao_principal"):
+        if (user_id is None or user_id == actor.id) and db.info.get(DELEGATED_PRINCIPAL):
             raise PermissionDeniedError("托管员工使用芋道委托，请为独立服务身份配置 APP 凭据")
         key, secret = await issue_api_key(
             db,

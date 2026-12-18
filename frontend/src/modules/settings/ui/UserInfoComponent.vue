@@ -72,7 +72,7 @@
             </template>
             <span class="menu-text">给个 Star / 提个 Issue</span>
           </a-menu-item>
-          <a-menu-item key="theme" @click="toggleTheme">
+          <a-menu-item v-if="!themeStore.hostControlled" key="theme" @click="toggleTheme">
             <template #icon>
               <Sun v-if="themeStore.themeMode === 'light'" :size="16" />
               <Moon v-else-if="themeStore.themeMode === 'dark'" :size="16" />

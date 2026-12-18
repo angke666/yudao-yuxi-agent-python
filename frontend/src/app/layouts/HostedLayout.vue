@@ -1,6 +1,6 @@
 <script setup>
 import SessionNavigation from '@/modules/session/ui/SessionNavigation.vue'
-import { hostContext } from '@/apis/hosted_transport'
+import { hostContext } from '@/shared/lib/hosting'
 import { ref, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { createSessionRouteCache } from './sessionRouteCache'
@@ -11,9 +11,9 @@ const showHistory = ref(false)
 <template>
   <section class="studio-pane">
     <template v-if="hostContext()?.section === 'chat'">
-      <button class="history-toggle" @click="showHistory = !showHistory">
+      <a-button class="history-toggle" size="small" @click="showHistory = !showHistory">
         {{ showHistory ? '关闭会话列表' : '我的会话' }}
-      </button>
+      </a-button>
       <SessionNavigation v-if="showHistory" :visible="true" />
     </template>
     <router-view v-slot="{ Component, route }">
@@ -22,14 +22,14 @@ const showHistory = ref(false)
   </section>
 </template>
 <style scoped>
+/* 撑满宿主给定的容器，只保留宿主一层滚动。 */
 .studio-pane {
   position: relative;
   min-width: 0;
-  height: min(80dvh, 960px);
+  height: 100%;
   overflow: auto;
 }
 .history-toggle {
-  padding: 5px 12px;
-  cursor: pointer;
+  margin: 8px 0;
 }
 </style>

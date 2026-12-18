@@ -68,3 +68,11 @@ def test_prepare_file_preview_keeps_unsupported_binary_content_hidden():
     assert result.content is None
     assert result.preview_type == "unsupported"
     assert result.supported is False
+
+
+def test_no_suffix_raster_image_is_previewed_as_image():
+    content = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+
+    preview_type, supported, message = detect_preview_type("attachment", content)
+
+    assert preview_type == "image" and supported is True and message is None

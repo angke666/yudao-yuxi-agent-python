@@ -1,4 +1,4 @@
-import { nativeStorage } from './hosted_transport.js'
+import { nativeStorage } from '../shared/lib/hosting.js'
 let apiAuthContext = {
   getToken: readStoredToken,
   isAdmin: () => false,

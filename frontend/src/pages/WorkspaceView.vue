@@ -240,7 +240,7 @@ import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive,
 import { useRoute, useRouter } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'
 import { CircleHelp, LibraryBig, PanelLeft, Search } from '@lucide/vue'
-import { granted, isHosted } from '@/apis/hosted_transport'
+import { granted, isHosted } from '@/shared/lib/hosting'
 import UserConfigSettingsCard from '@/modules/settings/ui/UserConfigSettingsCard.vue'
 import PageHeader from '@/shared/ui/PageHeader.vue'
 import AgentFilePreview from '@/modules/session/ui/workspace/AgentFilePreview.vue'

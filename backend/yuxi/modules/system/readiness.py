@@ -15,6 +15,7 @@ from sqlalchemy import text
 from yuxi.infrastructure.observability.logging import logger
 from yuxi.infrastructure.postgres.manager import pg_manager
 from yuxi.infrastructure.redis import get_async_redis_client as get_redis_client
+from yuxi.infrastructure.runtime_settings import get_studio_bridge_settings
 from yuxi.infrastructure.worker_health import (
     JOB_RECONCILIATION_HEALTH_KEY,
     JOB_RECONCILIATION_HEALTH_TTL_SECONDS,
@@ -136,6 +137,15 @@ async def _index_signal() -> dict[str, Any]:
     return signal
 
 
+def _studio_bridge_check() -> dict[str, str]:
+    """只校验芋道委托配置，不探测 Java 可达性，避免管理面抖动把引擎踢出流量。"""
+    try:
+        settings = get_studio_bridge_settings()
+    except (ValueError, RuntimeError):
+        return {"status": "error", "code": "invalid_config"}
+    return {"status": "ok", "mode": "disabled" if settings is None else "managed" if settings.managed_execution else "delegated"}
+
+
 async def _run_probe(probe: Probe) -> dict[str, str]:
     try:
         await asyncio.wait_for(probe(), timeout=READINESS_PROBE_TIMEOUT_SECONDS)
@@ -184,6 +194,7 @@ async def _compute_readiness(*, startup_complete: bool, component_snapshot: tupl
         "postgres": postgres,
         "redis": redis,
         "worker": worker,
+        "studio_bridge": _studio_bridge_check(),
     }
     required_components_ready = all(component["status"] == "ok" for component in components.values() if component["required"])
     signals = {}

@@ -191,6 +191,11 @@ def _convert_with_docling(file_path: Path, output_dir: Path) -> str:
     markdown = doc.export_to_markdown()
     for index, picture in enumerate(doc.pictures):
         image = getattr(picture, "image", None)
+        meta = getattr(picture, "meta", None)
+        if image is None and getattr(meta, "tabular_chart", None) is not None:
+            # 图表没有位图，数据表已在正文中；占位与 doc.pictures 同序，按序消耗其占位，后续图片保持位置。
+            markdown = re.sub(r"<!--\s*image\s*-->\n*", "", markdown, count=1)
+            continue
         if image is None:
             raise ValueError(f"Office 图片缺少图像数据: {index}")
         image_data = image.pil_image

@@ -18,7 +18,7 @@ def bridge(monkeypatch):
     monkeypatch.setenv("YUXI_STUDIO_TENANT_ID", "21")
     monkeypatch.setenv("YUXI_INSTANCE_ID", "plane-a")
     client = AsyncMock()
-    client.set.side_effect = [True, False]
+    client.set.side_effect = [True, False, True, True]
     monkeypatch.setattr(studio_identity, "get_async_redis_client", AsyncMock(return_value=client))
     user = SimpleNamespace(role="user", is_login_locked=lambda: False)
     db = AsyncMock()
@@ -72,3 +72,26 @@ async def test_wrong_origin_scope_or_role_is_rejected(bridge, change):
     with pytest.raises(HTTPException) as denied:
         await studio_identity.resolve_studio_principal(request, token, db)
     assert denied.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_metering_uses_its_own_key_when_configured(bridge, monkeypatch):
+    secret, claims, request, db, _ = bridge
+    metering_key = "metering-key-for-unit-tests-only-" + uuid4().hex
+    monkeypatch.setenv("YUXI_STUDIO_METERING_KEY", metering_key)
+    meter = {**claims, "employee": 0, "sub": "tenant-meter", "role": "service", "space": "meter"}
+    with pytest.raises(HTTPException):
+        await studio_identity.verify_studio_assertion(request, jwt.encode(meter, secret, algorithm="HS256"), metering=True)
+    accepted = await studio_identity.verify_studio_assertion(
+        request, jwt.encode({**meter, "jti": str(uuid4())}, metering_key, algorithm="HS256"), metering=True
+    )
+    assert accepted["sub"] == "tenant-meter"
+
+
+@pytest.mark.asyncio
+async def test_metering_key_cannot_sign_employee_delegation(bridge, monkeypatch):
+    _, claims, request, db, _ = bridge
+    metering_key = "metering-key-for-unit-tests-only-" + uuid4().hex
+    monkeypatch.setenv("YUXI_STUDIO_METERING_KEY", metering_key)
+    with pytest.raises(HTTPException):
+        await studio_identity.resolve_studio_principal(request, jwt.encode(claims, metering_key, algorithm="HS256"), db)

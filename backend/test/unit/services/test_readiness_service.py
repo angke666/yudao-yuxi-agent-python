@@ -50,6 +50,7 @@ async def test_readiness_requires_startup_postgres_and_redis(monkeypatch: pytest
             "postgres": {"status": "ok"},
             "redis": {"status": "ok"},
             "worker": {"status": "ok"},
+            "studio_bridge": {"status": "ok", "mode": "disabled"},
         },
         "components": {},
     }
@@ -73,6 +74,7 @@ async def test_readiness_preserves_each_failed_fact(monkeypatch: pytest.MonkeyPa
         "postgres": {"status": "error", "code": "ConnectionError"},
         "redis": {"status": "ok"},
         "worker": {"status": "ok"},
+        "studio_bridge": {"status": "ok", "mode": "disabled"},
     }
     assert result["degraded"] is False
     assert "secret" not in str(result)
@@ -300,3 +302,18 @@ async def test_probe_uses_configured_database_and_application_status(monkeypatch
         with pytest.raises(RuntimeError):
             await readiness_service._probe_milvus()
     assert len(paths) == (2 if dbs else 1)
+
+
+async def test_partial_studio_bridge_config_blocks_readiness(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def ok() -> None:
+        return None
+
+    monkeypatch.setattr(readiness_service, "_probe_postgres", ok)
+    monkeypatch.setattr(readiness_service, "_probe_redis", ok)
+    monkeypatch.setenv("YUXI_STUDIO_TENANT_ID", "21")
+    monkeypatch.delenv("YUXI_STUDIO_SIGNING_KEY", raising=False)
+
+    result = await readiness_service.get_readiness(startup_complete=True)
+
+    assert result["status"] == "not_ready"
+    assert result["checks"]["studio_bridge"] == {"status": "error", "code": "invalid_config"}

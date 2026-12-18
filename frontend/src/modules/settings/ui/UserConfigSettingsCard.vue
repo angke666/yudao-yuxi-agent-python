@@ -20,7 +20,7 @@
 import { inject, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
-import { granted } from '@/apis/hosted_transport'
+import { granted } from '@/shared/lib/hosting'
 import { userConfigApi } from '@/apis/user_config_api'
 
 const loading = ref(false)

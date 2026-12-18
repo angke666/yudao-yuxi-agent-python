@@ -1,4 +1,4 @@
-import { nativeFetch } from './hosted_transport'
+import { nativeFetch } from './hosted_transport.js'
 import { apiGet, apiPost, apiDelete, apiPut, apiRequest } from './base'
 import { getApiAuthHeaders } from './auth_context'
 

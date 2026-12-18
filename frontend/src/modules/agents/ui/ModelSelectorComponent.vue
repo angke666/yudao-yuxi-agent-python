@@ -173,7 +173,7 @@
 </template>
 
 <script setup>
-import { nativeStorage } from '@/apis/hosted_transport'
+import { nativeStorage } from '@/shared/lib/hosting'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import ActionDropdown from '@/shared/ui/ActionDropdown.vue'

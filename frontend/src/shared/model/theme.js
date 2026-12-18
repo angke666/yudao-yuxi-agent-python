@@ -11,7 +11,14 @@ export const useThemeStore = defineStore('theme', () => {
   const savedMode = storage.getItem('theme')
   const themeMode = ref(modes.includes(savedMode) ? savedMode : 'light')
   const systemDark = usePreferredDark()
-  const isDark = computed(() => themeMode.value === 'dark' || (themeMode.value === 'auto' && systemDark.value))
+  // 嵌入芋道时明暗由宿主决定，不读写工作台自己的主题偏好。
+  const host = context?.theme || null
+  const hostDark = ref(host ? Boolean(host.isDark()) : false)
+  if (host) host.subscribe((dark) => (hostDark.value = Boolean(dark)))
+  const hostControlled = Boolean(host)
+  const isDark = computed(() =>
+    hostControlled ? hostDark.value : themeMode.value === 'dark' || (themeMode.value === 'auto' && systemDark.value)
+  )
   const themeLabel = computed(() => ({
     light: '浅色模式', dark: '深色模式', auto: '自动（跟随浏览器）'
   })[themeMode.value])
@@ -128,6 +135,7 @@ export const useThemeStore = defineStore('theme', () => {
 
   /** 保存主题选择；保留现有调用方的布尔明暗设置。 */
   function setTheme(mode) {
+    if (hostControlled) return
     if (typeof mode === 'boolean') mode = mode ? 'dark' : 'light'
     themeMode.value = mode
     storage.setItem('theme', mode)
@@ -145,6 +153,7 @@ export const useThemeStore = defineStore('theme', () => {
   return {
     themeMode,
     themeLabel,
+    hostControlled,
     isDark,
     currentTheme,
     toggleTheme,
