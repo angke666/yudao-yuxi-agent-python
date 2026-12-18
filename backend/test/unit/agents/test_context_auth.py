@@ -104,7 +104,9 @@ def test_get_configurable_items_filters_admin_fields_for_user():
     assert items["preload_skills"]["kind"] == "skills"
     assert items["mcps"]["default"] == []
     assert "默认不直接加载" in items["mcps"]["description"]
-    assert "MCP 依赖在激活后开放" in items["skills"]["description"]
+    assert "不授予工具或连接器能力" in items["skills"]["description"]
+    assert items["plugins"]["default"] == []
+    assert items["plugins"]["supports_all"] is False
     assert "summary_threshold" not in items
     assert "summary_keep_messages" not in items
     assert "summary_prompt" not in items
@@ -180,7 +182,9 @@ async def test_resolve_agent_resource_options_empty_fields_loads_nothing(monkeyp
     monkeypatch.setitem(
         sys.modules,
         "yuxi.modules.knowledge.mcp.client",
-        types.SimpleNamespace(knowledge_resource_options=fail_if_loaded, KnowledgeMCPError=RuntimeError, KnowledgeMCPUnavailable=RuntimeError),
+        types.SimpleNamespace(
+            knowledge_resource_options=fail_if_loaded, KnowledgeMCPError=RuntimeError, KnowledgeMCPUnavailable=RuntimeError
+        ),
     )
 
     assert await context_module.resolve_agent_resource_options(set(), db=object(), user=object()) == {}
@@ -197,7 +201,8 @@ async def test_normalize_agent_context_config_defaults_mcps_off_and_filters_expl
             types.SimpleNamespace(slug="mcp-b", name="MCP B", description="", enabled=True),
         ]
 
-    async def fake_get_enabled_mcp_servers(*, db=None):
+    async def fake_get_enabled_mcp_servers(*, db, direct_only):
+        assert direct_only
         return [server for server in await fake_get_all_mcp_servers(db) if server.slug == "mcp-a"]
 
     async def fake_list_skills(_db, _user):
@@ -328,7 +333,8 @@ async def test_prepare_agent_runtime_context_filters_resources_and_derives_runti
     async def fake_get_all_mcp_servers(_db):
         return [types.SimpleNamespace(slug="mcp-a", name="MCP A", description="", enabled=True)]
 
-    async def fake_get_enabled_mcp_servers(*, db=None):
+    async def fake_get_enabled_mcp_servers(*, db, direct_only):
+        assert direct_only
         return [server for server in await fake_get_all_mcp_servers(db) if server.slug == "mcp-a"]
 
     async def fake_list_skills(_db, _user):
@@ -529,12 +535,22 @@ def test_persistent_config_cannot_replace_runtime_identity():
     """接入与执行共用的配置装载只接受可配置字段。"""
     from yuxi.modules.agents.runtime.context import BaseContext
 
-    context = BaseContext(uid="owner", worker_id="worker")
-    context.update_config({"uid": "forged", "worker_id": "forged", "model": "chosen:model", "update": None})
+    context = BaseContext(uid="owner", worker_id="worker", turn_id="turn")
+    context.update_config({"uid": "forged", "worker_id": "forged", "turn_id": "forged", "model": "chosen:model", "update": None})
     assert context.uid == "owner"
     assert context.worker_id == "worker"
+    assert context.turn_id == "turn"
     assert context.model == "chosen:model"
     assert callable(context.update)
+
+
+def test_commands_require_worker_execution_scope():
+    """只有运行 ID 的上下文无法取得可查询或启动命令的范围。"""
+    from yuxi.modules.agents.runtime.run_commands import RunCommands
+
+    context = BaseContext(run_id="run", worker_id="worker", turn_id="turn")
+    with pytest.raises(ValueError, match="缺少可信执行身份"):
+        RunCommands(context)
 
 
 @pytest.mark.asyncio
@@ -713,6 +729,8 @@ async def test_workspace_prompt_appends_only_available_agent_context(monkeypatch
     await context_module._append_workspace_agent_prompt(context)
     assert context.system_prompt == "快照中的系统提示词" + (f"\n\n{workspace_text}" if workspace_text else "")
     assert context.thread_id == "thread-1" and context.uid == "user-1"
+
+
 @pytest.mark.asyncio
 async def test_refresh_does_not_pair_replaced_bound_skill_with_old_body(monkeypatch):
     """专属 Skill 同名替换后，新身份必须对应新正文。"""

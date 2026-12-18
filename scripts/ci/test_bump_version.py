@@ -19,9 +19,8 @@ class BumpVersionScriptTests(unittest.TestCase):
             "backend/pyproject.toml": 'version = "0.7.2.beta1"\n',
             "backend/uv.lock": ('name = "yuxi"\nversion = "0.7.2b1"\n'),
             "frontend/package.json": '{\n  "version": "0.7.2.beta1"\n}\n',
-            "backend/yuxi/sandbox_runner/settings.py": 'image = "yuxi-sandbox:0.7.2.beta1"\n',
-            "backend/test/integration/sandbox/test_container_sandbox.py": 'image = "yuxi-sandbox:0.7.2.beta1"\n' * 3,
-            "docs/advanced/container-sandbox.md": 'docker build -t yuxi-sandbox:0.7.2.beta1 .\n' * 2,
+            "backend/yuxi/modules/sandbox/container/settings.py": 'image = "yuxi-sandbox:0.7.2.beta1"\n',
+            "docker/sandbox-runner.yml": "image: &image ${SANDBOX_CONTAINER_IMAGE:-yuxi-sandbox:${YUXI_VERSION:-0.7.2.beta1}}\n",
             "backend/test/e2e/web-tools.compose.yml": "image: ${COMPOSE_PROJECT_NAME:-yuxi}-api:${YUXI_VERSION:-0.7.2.beta1}\n",
             "docker-compose.yml": "\n".join(
                 f"image: ${{COMPOSE_PROJECT_NAME:-yuxi}}-{name}:${{YUXI_VERSION:-0.7.2.beta1}}"
@@ -53,6 +52,7 @@ class BumpVersionScriptTests(unittest.TestCase):
                 "git clone --branch v0.7.2.beta1 --depth 1 https://github.com/xerrors/Yuxi.git\n"
             ),
             "docs/advanced/deployment.md": (
+                "export SANDBOX_CONTAINER_IMAGE=yuxi-sandbox:0.7.2.beta1\n"
                 "从 v0.7.1 升级到当前 `v0.7.2.beta1`。\n当前候选为 `0.7.2.beta1`。\ngit checkout v0.7.2.beta1\n"
             ),
             "docs/.vitepress/theme/components/YuxiHome.vue": (
@@ -68,10 +68,26 @@ class BumpVersionScriptTests(unittest.TestCase):
         return script
 
     def test_release_bump_updates_current_references_only(self) -> None:
-        """正式版本升级应覆盖重复入口但不改 changelog。"""
+        """候选版本升级应更新候选引用并保留正式入口与历史记录。"""
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             script = self._create_fixture(root)
+            stable_checkout = "git clone --branch v0.7.1 --depth 1 https://github.com/xerrors/Yuxi.git\n"
+            stable_paths = (
+                "README.md",
+                "README.en.md",
+                "docs/intro/quick-start.md",
+                "docs/.vitepress/theme/components/YuxiHome.vue",
+            )
+            for relative_path in stable_paths:
+                path = root / relative_path
+                path.write_text(stable_checkout + path.read_text())
+            readme = root / "README.md"
+            other_candidate = "历史候选：`v0.7.2.beta10`。\n"
+            readme.write_text(readme.read_text() + other_candidate)
+            deployment = root / "docs/advanced/deployment.md"
+            stable_deploy = "稳定版首次部署使用 `v0.7.1` 和 `yuxi-sandbox:0.7.1`。\n"
+            deployment.write_text(stable_deploy + deployment.read_text())
             subprocess.run(
                 ["bash", str(script), "0.7.2.beta2"],
                 input="y\n",
@@ -84,11 +100,10 @@ class BumpVersionScriptTests(unittest.TestCase):
                 ".env.template",
                 "backend/pyproject.toml",
                 "frontend/package.json",
-                "backend/yuxi/sandbox_runner/settings.py",
-                "backend/test/integration/sandbox/test_container_sandbox.py",
-                "docs/advanced/container-sandbox.md",
+                "backend/yuxi/modules/sandbox/container/settings.py",
                 "backend/test/e2e/web-tools.compose.yml",
                 "docker-compose.yml",
+                "docker/sandbox-runner.yml",
                 "docker-compose.prod.yml",
                 "README.md",
                 "README.en.md",
@@ -100,9 +115,13 @@ class BumpVersionScriptTests(unittest.TestCase):
             for relative_path in current_paths:
                 content = (root / relative_path).read_text()
                 self.assertIn("0.7.2.beta2", content, relative_path)
-                self.assertNotIn("0.7.2.beta1", content, relative_path)
+                self.assertNotRegex(content, r"(?<![0-9.])0\.7\.2\.beta1(?![0-9A-Za-z])", relative_path)
                 self.assertNotIn("0.7.2b1", content, relative_path)
 
+            for relative_path in stable_paths:
+                self.assertIn(stable_checkout, (root / relative_path).read_text(), relative_path)
+            self.assertIn(other_candidate, readme.read_text())
+            self.assertIn(stable_deploy, deployment.read_text())
             self.assertEqual((root / "docker-compose.yml").read_text().count("0.7.2.beta2"), 4)
             self.assertEqual((root / "docker-compose.prod.yml").read_text().count("0.7.2.beta2"), 4)
             changelog = (root / "docs/develop-guides/changelog.md").read_text()
@@ -110,6 +129,48 @@ class BumpVersionScriptTests(unittest.TestCase):
             self.assertIn("v0.7.2.beta1", changelog)
             self.assertIn("当前候选为 `0.7.2.beta2`", changelog)
             self.assertNotIn("## v0.7.2.beta2", changelog)
+
+    def test_first_candidate_keeps_the_current_stable_version_in_docs(self) -> None:
+        """从正式版开启首个候选时，现行正式版引用保持原值。"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            script = self._create_fixture(root)
+            (root / "backend/pyproject.toml").write_text('version = "0.7.1"\n')
+            readme = root / "README.md"
+            stable_docs = "本文使用正式版 `v0.7.1`。\ngit clone --branch v0.7.1 --depth 1 https://github.com/xerrors/Yuxi.git\n"
+            readme.write_text(stable_docs)
+
+            subprocess.run(
+                ["bash", str(script), "0.7.2.beta1"],
+                input="y\n",
+                text=True,
+                check=True,
+                capture_output=True,
+            )
+
+            self.assertEqual(readme.read_text(), stable_docs)
+
+    def test_stable_bump_keeps_historical_upgrade_sources(self) -> None:
+        """正式版升级应保留旧库迁移的发行标签和文档链接。"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            script = self._create_fixture(root)
+            (root / "backend/pyproject.toml").write_text('version = "0.7.1"\n')
+            deployment = root / "docs/advanced/deployment.md"
+            upgrade_source = "原地升级以正式 `v0.7.1` 为起点，见[旧版说明](../develop-guides/releases/0.7.1.md)。\ngit checkout v0.7.1\n"
+            deployment.write_text(upgrade_source + deployment.read_text())
+
+            subprocess.run(
+                ["bash", str(script), "0.7.2"],
+                input="y\n",
+                text=True,
+                check=True,
+                capture_output=True,
+            )
+
+            self.assertIn(upgrade_source, deployment.read_text())
+            self.assertIn("export SANDBOX_CONTAINER_IMAGE=yuxi-sandbox:0.7.2\n", deployment.read_text())
+            self.assertIn("git clone --branch v0.7.2 --depth 1", (root / "README.md").read_text())
 
     def test_dev_bump_keeps_release_document_references(self) -> None:
         """开发版本升级不得移动公开发布文档的稳定目标。"""
@@ -128,10 +189,10 @@ class BumpVersionScriptTests(unittest.TestCase):
                 'version = "0.7.2.dev2"',
                 (root / "backend/pyproject.toml").read_text(),
             )
+            self.assertIn("${YUXI_VERSION:-0.7.2.dev2}", (root / "docker/sandbox-runner.yml").read_text())
             for relative_path in (
                 ".env.template",
-                "backend/yuxi/sandbox_runner/settings.py",
-                "backend/test/integration/sandbox/test_container_sandbox.py",
+                "backend/yuxi/modules/sandbox/container/settings.py",
             ):
                 self.assertIn("yuxi-sandbox:0.7.2.dev2", (root / relative_path).read_text())
                 self.assertNotIn("0.7.2.beta1", (root / relative_path).read_text())
@@ -140,7 +201,6 @@ class BumpVersionScriptTests(unittest.TestCase):
                 "README.en.md",
                 "docs/intro/quick-start.md",
                 "docs/advanced/deployment.md",
-                "docs/advanced/container-sandbox.md",
                 "docs/.vitepress/theme/components/YuxiHome.vue",
                 "docs/develop-guides/releases/0.7.2.md",
                 "docs/develop-guides/changelog.md",
@@ -158,6 +218,7 @@ class BumpVersionScriptTests(unittest.TestCase):
 
             result = subprocess.run(
                 ["bash", str(script), "0.7.2;touch-pwned"],
+                check=False,
                 text=True,
                 capture_output=True,
             )

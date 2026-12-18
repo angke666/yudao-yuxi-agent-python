@@ -50,8 +50,11 @@ cache
 .claude
 .cursor
 .codex
+.yuxi-identity/
 .pytest_cache
 .zcode
+/.zcodeignore
+/CLAUDE.md
 
 *.secret*
 *.nogit*

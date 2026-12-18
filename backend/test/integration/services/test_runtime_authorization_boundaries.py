@@ -2,6 +2,8 @@
 
 import asyncio
 import hashlib
+import html
+import json
 import os
 from types import SimpleNamespace
 
@@ -10,7 +12,7 @@ import pytest_asyncio
 from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend
 from langchain.agents import create_agent
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import Field
@@ -176,21 +178,37 @@ async def test_summary_threshold_counts_authorized_preloaded_root(authorized_con
             checkpointer=checkpointer,
         )
         config = {"configurable": {"thread_id": "isolated-summary-checkpoint"}}
-        result = await graph.ainvoke(
-            {"messages": [HumanMessage(content="old question"), AIMessage(content="old answer"), HumanMessage(content="new question")]},
-            config=config,
-            context=fixture.context,
-        )
+        command_id = "c" * 32
+        output = "hello\n"
+        metadata = {
+            "status": "exited",
+            "next_cursor": len(output),
+            "truncated": False,
+            "exit_code": 0,
+            "cancel_requested": False,
+            "output_incomplete": False,
+        }
+        receipt = json.dumps({**metadata, "output": output, "command_id": command_id}, ensure_ascii=False)
+        history = [
+            HumanMessage(content="old question"),
+            AIMessage(content="", tool_calls=[{"id": "run", "name": "execute", "args": {"command": "echo hello"}}]),
+            ToolMessage(name="execute", tool_call_id="run", content=receipt),
+            AIMessage(content="old answer"),
+        ]
+        result = await graph.ainvoke({"messages": [*history, HumanMessage(content="new question")]}, config=config, context=fixture.context)
         saved = await graph.aget_state(config)
-        assert [message.content for message in saved.values["messages"][:3]] == ["old question", "old answer", "new question"]
+        messages = saved.values["messages"]
+        assert [m.content for m in messages[:5]] == ["old question", "", receipt, "old answer", "new question"]
         event = saved.values["_summarization_event"]
-        assert event["cutoff_index"] == 2
-        assert "old question" in (workdir / event["file_path"].lstrip("/")).read_text()
+        assert event["cutoff_index"] == len(history)
+        archived = (workdir / event["file_path"].lstrip("/")).read_text()
+        assert "old question" in archived and receipt in html.unescape(archived)
     assert len(model.requests) == 2
-    assert "old question" in str(model.requests[0][0].content)
+    summary_prompt = html.unescape(str(model.requests[0][0].content))
+    assert "old question" in summary_prompt and receipt in summary_prompt
     assert "CURRENT_AUTHORIZED_SKILL" in str(model.requests[1][0].content)
+    assert model.requests[1][-1].content == "new question"
     assert result["token_usage"]["llm_input_tokens"] == count_tokens_approximately(model.requests[1], tools=model.bound_tools)
-    assert "old question" in next((workdir / "conversation_history").glob("*.md")).read_text()
 
 
 @pytest.mark.parametrize("replace_binding", [False, True])
@@ -481,6 +499,8 @@ async def test_model_return_rejects_revocation_without_resource_or_projection_wo
 class CapturingModel(BaseChatModel):
     """记录最终模型输入，避免把中间件完成报告当成事实。"""
 
+    # 与生产模型一样携带身份，独立执行图无需依赖 API 预热的 Redis 缓存。
+    metadata: dict = Field(default_factory=lambda: {"yuxi_provider_id": "fixture", "yuxi_model_spec": "fixture:model"})
     requests: list = Field(default_factory=list)
     bound_tools: list = Field(default_factory=list)
 
@@ -505,18 +525,30 @@ class CapturingModel(BaseChatModel):
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-async def test_shipping_graph_checks_nested_mcp_without_discovering_inactive_tools(authorized_context, enabled):
-    """生产装配只查嵌套连接，未激活 MCP 的不可达地址不能阻止普通聊天。"""
+async def test_shipping_graph_does_not_discover_unactivated_plugin_mcp(authorized_context, enabled, monkeypatch):
+    """生产装配不发现未激活插件的 MCP，不可达地址不能阻止普通聊天。"""
+    from yuxi.modules.agents.runtime.middlewares import authorization, plugins
     from yuxi.modules.extensions.mcp.models import MCPServer
+    from yuxi.modules.extensions.plugins import registry
+    from yuxi.modules.extensions.plugins.base import YuxiPlugin
 
+    class InactivePlugin(YuxiPlugin):
+        """部署声明替身，数据库与运行图仍走真实实现。"""
+
+        plugin_id = "inactive"
+        name = "InactivePlugin"
+        description = "Inactive integration fixture"
+        entry_skill = "live-skill"
+        skills = ("live-skill", "nested-skill")
+        mcps = ("nested-mcp",)
+
+    for module in (registry, plugins, authorization, chatbot_graph):
+        monkeypatch.setattr(module, "get_plugins", lambda: (InactivePlugin,))
     fixture = authorized_context
     child_source = fixture.source.parent / "nested-skill"
     child_source.mkdir()
     (child_source / "SKILL.md").write_text("# NESTED_INACTIVE_SKILL\n")
     async with fixture.sessions() as db:
-        parent = await db.scalar(select(Skill).where(Skill.slug == "live-skill"))
-        parent.skill_dependencies = ["nested-skill"]
-        parent.tool_dependencies = ["ocr_parse_file"]
         db.add_all(
             [
                 Skill(
@@ -527,7 +559,6 @@ async def test_shipping_graph_checks_nested_mcp_without_discovering_inactive_too
                     created_by="owner",
                     dir_path="shared/nested-skill",
                     share_config=SHARED,
-                    mcp_dependencies=["nested-mcp"],
                 ),
                 MCPServer(
                     slug="nested-mcp",
@@ -550,7 +581,8 @@ async def test_shipping_graph_checks_nested_mcp_without_discovering_inactive_too
         tools=[],
         mcps=[],
         knowledges=[],
-        skills=["live-skill"],
+        plugins=["inactive"],
+        skills=[],
         preload_skills=[],
     )
     await prepare_agent_runtime_context(context)
@@ -558,8 +590,8 @@ async def test_shipping_graph_checks_nested_mcp_without_discovering_inactive_too
     model = CapturingModel()
     middlewares = await chatbot_graph._build_middlewares(context, CompositeBackend(default=StateBackend, routes={}), cleanup_model=model)
     graph = create_agent(model=model, tools=tools, middleware=middlewares)
-    result = await graph.ainvoke({"messages": [HumanMessage(content="hello")], "activated_skills": ["live-skill"]}, context=context)
+    result = await graph.ainvoke({"messages": [HumanMessage(content="hello")]}, context=context)
     assert result["messages"][-1].content == "AUTHORIZATION_OK"
     assert len(model.requests) == 1
-    assert ("ocr_parse_file" in {tool.name for tool in model.bound_tools}) is enabled
-    assert context.mcp_tool_servers == {}
+    assert "ocr_parse_file" not in {tool.name for tool in model.bound_tools}
+    assert context.mcp_tool_sources == {}

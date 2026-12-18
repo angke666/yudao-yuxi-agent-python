@@ -22,11 +22,12 @@ from yuxi.modules.agents.repositories.runs import AgentRunRepository
 from yuxi.modules.agents.repositories.sessions import SessionRepository
 from yuxi.modules.agents.repositories.turn import AgentTurnRepository
 from yuxi.modules.agents.runtime.agent_backends import get_agent_backend
-from yuxi.modules.agents.runtime.base import GraphExecutionResult, json_safe
+from yuxi.modules.agents.runtime.base import GraphExecutionResult
 from yuxi.modules.agents.runtime.callbacks.model_request_timing import FirstModelRequestRecorder
 from yuxi.modules.agents.runtime.context import BaseContext
 from yuxi.modules.agents.runtime.state import AgentStatePayload
-from yuxi.modules.agents.services.attachments import serialize_attachment
+from yuxi.modules.agents.services import checkpoint_state
+from yuxi.modules.agents.services.attachments import require_attachment_files, serialize_attachment
 from yuxi.modules.agents.services.checkpoint_messages import save_messages_from_langgraph_state, save_partial_message
 from yuxi.modules.agents.services.message_recorder import RunMessageRecorder
 from yuxi.modules.agents.services.openai_events import OpenAIEventAdapter
@@ -39,6 +40,7 @@ from yuxi.modules.agents.services.tracing import (
     get_trace_info,
     start_turn_observation,
 )
+from yuxi.modules.agents.state_projection import build_pending_interrupt_payload, extract_agent_state
 from yuxi.modules.identity.models import User
 from yuxi.modules.workspace.services.bindings import resolve_session_workdir_path
 from yuxi.shared.hashing import hash_id
@@ -106,24 +108,6 @@ async def _flush_langfuse_best_effort(*, timeout: float = 2) -> None:
         logger.warning("刷新 Langfuse 超时，后台导出仍会继续")
 
 
-def extract_agent_state(values: dict) -> AgentStatePayload:
-    """从 LangGraph state 中提取 agent 状态"""
-    if not isinstance(values, dict):
-        return {"artifacts": [], "cooperation": {"sessions": []}, "token_usage": None, "warnings": []}
-
-    # 直接获取，信任 state 的数据结构
-    artifacts = values.get("artifacts")
-    token_usage = values.get("token_usage")
-    result: AgentStatePayload = {
-        "warnings": values.get("warnings", []),
-        "artifacts": list(artifacts) if artifacts else [],
-        "cooperation": {"sessions": []},
-        "token_usage": dict(token_usage) if isinstance(token_usage, dict) else None,
-    }
-
-    return result
-
-
 def _agent_state_signature(agent_state: AgentStatePayload | dict | None) -> str:
     if not agent_state:
         return ""
@@ -162,97 +146,13 @@ def _extract_interrupts(state) -> list:
     return [item for task in state.tasks if not task.result for item in task.interrupts]
 
 
-def _coerce_interrupt_payload(info: Any) -> dict:
-    """将 LangGraph interrupt 对象转换为 dict 结构。"""
-    if isinstance(info, dict):
-        return info
-
-    payload = getattr(info, "value", None)
-    if isinstance(payload, dict):
-        return payload
-
-    questions = getattr(info, "questions", None)
-    source = getattr(info, "source", None)
-    result: dict[str, Any] = {}
-    if isinstance(questions, list):
-        result["questions"] = questions
-    if isinstance(source, str) and source.strip():
-        result["source"] = source
-    return result
-
-
-def _build_ask_user_question_payload(payload: dict, thread_id: str) -> dict[str, Any]:
-    """将已标准化的 interrupt payload 转换为 ask_user_question_required 载荷。"""
-
-    # checkpoint 中的问题已在工具入口校验；投影不重新生成 ID 或修复参数。
-    questions = payload.get("questions")
-    if not isinstance(questions, list) or not questions:
-        raise ValueError("提问等待点缺少标准 questions 列表")
-
-    source = str(payload.get("source") or payload.get("tool_name") or "interrupt")
-
-    return {
-        "questions": questions,
-        "source": source,
-        "thread_id": thread_id,
-    }
-
-
-def _build_tool_approval_payload(payload: dict, thread_id: str) -> dict[str, Any] | None:
-    """将已标准化的 interrupt payload 转换为 tool_approval_required 载荷。"""
-    action_requests = payload.get("action_requests")
-    review_configs = payload.get("review_configs")
-    if not isinstance(action_requests, list) or not isinstance(review_configs, list):
-        return None
-    if not action_requests or len(action_requests) != len(review_configs):
-        return None
-    return {
-        "approval": {
-            "action_requests": json_safe(action_requests),
-            "review_configs": json_safe(review_configs),
-        },
-        "thread_id": thread_id,
-    }
-
-
-def build_pending_interrupt_payload(interrupts: list, thread_id: str) -> dict[str, Any]:
-    """将 checkpoint 中断列表转换为前端可恢复的统一载荷；多个协作等待聚合为一次恢复。"""
-    coerced_items = [_coerce_interrupt_payload(item) for item in interrupts]
-    if len(coerced_items) > 1 and not all(item.get("kind") == "cooperation" for item in coerced_items):
-        # 并行等待只有全为协作等待才有统一恢复入口；混合或重复的审批/回答显式失败优于静默丢弃。
-        raise ValueError("同一轮并行产生了多个等待点，只有全部为协作等待才能聚合恢复")
-    if coerced_items[0].get("kind") == "cooperation":
-        waits = [_cooperation_wait_entry(info, coerced) for info, coerced in zip(interrupts, coerced_items)]
-        return {"status": "cooperation_waiting", "thread_id": thread_id, "waits": waits}
-    coerced = coerced_items[0]
-    approval_payload = _build_tool_approval_payload(coerced, thread_id)
-    if approval_payload:
-        return {"status": "human_approval_required", **approval_payload}
-
-    question_payload = _build_ask_user_question_payload(coerced, thread_id)
-    return {"status": "ask_user_question_required", **question_payload}
-
-
-def _cooperation_wait_entry(info: Any, coerced: dict) -> dict:
-    """把单个协作等待固定为携带中断 ID 的恢复条目。"""
-    interrupt_id = getattr(info, "id", None)
-    if not isinstance(interrupt_id, str) or not interrupt_id:
-        raise ValueError("协作等待缺少可恢复的中断 ID")
-    target = (
-        {"target_inputs": coerced["target_inputs"]}
-        if "target_inputs" in coerced
-        else {"target_sessions": coerced["target_sessions"], "after_cursor": coerced["after_cursor"]}
-    )
-    return {"interrupt_id": interrupt_id, **target, "deadline": coerced["deadline"]}
-
-
 def _interrupt_terminal_details(interrupt: dict[str, Any]) -> tuple[str, str]:
     """从结构化中断增量提取持久终态的类型与摘要。"""
     status = str(interrupt.get("status") or "interrupted")
     if status == "human_approval_required":
         return status, "需要用户审批工具操作"
     if status == "cooperation_waiting":
-        return status, "等待其他 Session 更新"
+        return status, "等待协作结果"
     questions = interrupt.get("questions")
     if isinstance(questions, list) and questions and isinstance(questions[0], dict):
         question = str(questions[0].get("question") or "").strip()
@@ -343,6 +243,7 @@ async def stream_agent_execution(
     current_user,
     db,
     prepared_execution: PreparedRunExecution,
+    adapter: OpenAIEventAdapter,
     on_prepared: Callable[[], Awaitable[None]] | None = None,
     model_request_recorder: FirstModelRequestRecorder | None = None,
     agent_slug: str | None = None,
@@ -358,28 +259,41 @@ async def stream_agent_execution(
         raise ValueError("Run 缺少已消费的输入消息")
 
     langfuse_run = None
-    adapter = OpenAIEventAdapter(run_id=meta["run_id"], turn_id=meta["turn_id"], thread_id=thread_id, worker_id=meta["worker_id"])
     accumulated_content = []
     trace_info = {}
     try:
-        agent_item, agent, context, _ = await _resolve_agent_runtime(
+        agent_item, agent, context, agent_session = await _resolve_agent_runtime(
             db=db,
             user=current_user,
             requested_agent_slug=None if is_resume else agent_slug,
             thread_id=thread_id,
             prepared_execution=prepared_execution,
         )
-        if is_resume:
-            graph_input = Command(resume=resume_input)
-            message_type = "resume"
-        else:
-            graph_input = [message.require_langchain_message() for message in input_messages]
-            message_type = input_messages[0].message_type
+        user_messages = []
+        if input_messages:
             message_ids = [message.extra_metadata["message_id"] for message in input_messages]
             attachments = await AttachmentRepository(db).for_messages(message_ids)
-            for position, message_id in enumerate(message_ids):
+            attachment_paths = [item.path for records in attachments.values() for item in records]
+            if attachment_paths:
+                await asyncio.to_thread(require_attachment_files, str(current_user.uid), attachment_paths)
+            for message, message_id in zip(input_messages, message_ids):
                 visible = [serialize_attachment(item, thread_id=thread_id) for item in attachments[message_id]]
-                graph_input[position] = _with_attachment_context(graph_input[position], visible)
+                user_message = message.require_langchain_message()
+                sender = message.extra_metadata.get("cooperation_sender_thread_id")
+                if sender and message.extra_metadata.get("input_source", {}).get("source") == "cooperation":
+                    user_message = user_message.model_copy(update={"content": f"[Session {sender} / message] {message.content}"})
+                user_message = _with_attachment_context(user_message, visible)
+                if is_resume:
+                    user_message = user_message.model_copy(update={"id": f"user-input:{message_id}"})
+                user_messages.append(user_message)
+        if is_resume:
+            # 恢复先补齐原工具结果，模型安全边界再追加用户消息。
+            update = {"resume_user_input": (meta["run_id"], user_messages)} if user_messages else None
+            graph_input = Command(resume=resume_input, update=update)
+            message_type = "resume"
+        else:
+            graph_input = user_messages
+            message_type = input_messages[0].message_type
         langfuse_run = _build_langfuse_run_context(
             current_user=current_user,
             thread_id=thread_id,
@@ -406,7 +320,6 @@ async def stream_agent_execution(
             callbacks.append(model_request_recorder)
         kwargs = {
             "context": context,
-            "callbacks": callbacks,
             "metadata": langfuse_run.metadata,
             "tags": langfuse_run.tags,
             "run_name": agent_item.name or agent_item.slug,
@@ -417,29 +330,31 @@ async def stream_agent_execution(
         sequence_offset = 0
         last_sequence = -1
         while True:
-            source = (
-                agent.stream_resume_with_state(graph_input, **kwargs)
-                if is_resume
-                else agent.stream_messages_with_state(graph_input, **kwargs)
-            )
-            final_state = None
-            steer_before_model = False
-            async with aclosing(source):
-                async for event in source:
-                    if isinstance(event, GraphExecutionResult):
-                        final_state = event.checkpoint
-                        steer_before_model = event.steer_before_model
-                        continue
-                    # 同 Run 续图时，序号在公开投影与审计之前统一为递增序列。
-                    event = {**event, "seq": sequence_offset + event["seq"]}
-                    last_sequence = event["seq"]
-                    public_events, state_signature = await _project_graph_event(
-                        event, recorder=recorder, adapter=adapter, state_signature=state_signature
-                    )
-                    for public_event in public_events:
-                        if public_event["type"] == "agent.session.turn.output_text.delta":
-                            accumulated_content.append(public_event["delta"])
-                        yield public_event
+            async with recorder.collect_model_metrics() as metrics:
+                kwargs["callbacks"] = [*callbacks, metrics]
+                source = (
+                    agent.stream_resume_with_state(graph_input, **kwargs)
+                    if is_resume
+                    else agent.stream_messages_with_state(graph_input, **kwargs)
+                )
+                final_state = None
+                steer_before_model = False
+                async with aclosing(source):
+                    async for event in source:
+                        if isinstance(event, GraphExecutionResult):
+                            final_state = event.checkpoint
+                            steer_before_model = event.steer_before_model
+                            continue
+                        # 同 Run 续图时，序号在公开投影与审计之前统一为递增序列。
+                        event = {**event, "seq": sequence_offset + event["seq"]}
+                        last_sequence = event["seq"]
+                        public_events, state_signature = await _project_graph_event(
+                            event, recorder=recorder, adapter=adapter, state_signature=state_signature
+                        )
+                        for public_event in public_events:
+                            if public_event["type"] == "agent.session.turn.output_text.delta":
+                                accumulated_content.append(public_event["delta"])
+                            yield public_event
             if final_state is None:
                 raise ValueError("Agent 执行流缺少最终 checkpoint")
             interrupts = _extract_interrupts(final_state)
@@ -467,26 +382,27 @@ async def stream_agent_execution(
             )
             if terminal_status != "running":
                 break
-            # 让位批次在提交前被取消：同 owner 从已有 checkpoint 继续，不重放用户输入。
+            # 让位批次在提交前被取消，同一 worker 从已有 checkpoint 续图。
             graph_input, is_resume = [], False
             kwargs["on_prepared"] = None
             sequence_offset = last_sequence + 1
+        if terminal_status:
+            await checkpoint_state.project_agent_state_after_terminal(
+                uid=str(agent_session.uid),
+                thread_id=thread_id,
+                run_id=meta["run_id"],
+                values=final_state.values,
+                checkpoint_id=final_state.config["configurable"].get("checkpoint_id"),
+                interrupt_payload=interrupt if terminal_status == "interrupted" else None,
+            )
         langfuse_run.terminal_status = terminal_status
         for event in await adapter.finish():
             yield event
         yield RunExecutionResult(checkpoint=final_state, status=terminal_status, committed=True)
-    except (asyncio.CancelledError, GeneratorExit):
-        # 消费者停在 yield 时通过 aclose 关闭，仍须保存已展示的取消正文。
-        async with pg_manager.get_async_session_context() as db:
-            current = await AgentRunRepository(db).get_run(meta["run_id"])
-        if current is not None and current.status == "cancel_requested" and current.worker_id == meta["worker_id"]:
-            await adapter.persist_incomplete(cancelled_partial=True)
-        raise
     except Exception as exc:
         async with pg_manager.get_async_session_context() as db:
             current = await AgentRunRepository(db).get_run(meta["run_id"])
         if current is not None and current.status == "cancel_requested" and current.worker_id == meta["worker_id"]:
-            await adapter.persist_incomplete(cancelled_partial=True)
             raise asyncio.CancelledError("输出提交与用户取消竞争") from exc
         logger.exception("Agent 执行失败")
         error_message = str(exc)
@@ -582,6 +498,8 @@ async def _project_graph_event(event, *, recorder, adapter, state_signature: str
         payload = params["data"]
         if isinstance(payload, dict) and payload.get("type") == "yuxi.context_compression":
             return [adapter.extension("turn.context_compression", f"compression:{event['seq']}", compression=payload)], state_signature
+        if isinstance(payload, dict) and payload.get("type") == "yuxi.model_retry":
+            return [adapter.extension("turn.model_retry", f"retry:{event['seq']}", retry=payload)], state_signature
         return [], state_signature
     event = await recorder.consume(event)
     return await adapter.consume(event), state_signature

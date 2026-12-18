@@ -24,6 +24,7 @@ from yuxi.infrastructure.worker_health import (
     WORKER_RECONCILIATION_HEALTH_KEY,
     WORKER_RECONCILIATION_HEALTH_TTL_SECONDS,
 )
+from yuxi.modules.sandbox.client import SandboxClient
 
 READINESS_PROBE_TIMEOUT_SECONDS = float(os.getenv("READINESS_PROBE_TIMEOUT_SECONDS", "2"))
 READINESS_CACHE_TTL_SECONDS = float(os.getenv("READINESS_CACHE_TTL_SECONDS", "1"))
@@ -176,10 +177,11 @@ def _component_snapshot(components: dict[str, dict[str, Any]] | None) -> tuple:
 async def _compute_readiness(*, startup_complete: bool, component_snapshot: tuple) -> dict[str, Any]:
     """执行一次真实探针并合并启动组件事实。"""
 
-    postgres, redis, worker = await asyncio.gather(
+    postgres, redis, worker, sandbox = await asyncio.gather(
         _run_probe(_probe_postgres),
         _run_probe(_probe_redis),
         _run_probe(_probe_worker),
+        _run_probe(SandboxClient().require_ready),
     )
     components = {
         name: {
@@ -189,6 +191,7 @@ async def _compute_readiness(*, startup_complete: bool, component_snapshot: tupl
         }
         for name, status, required, code in component_snapshot
     }
+    components["sandbox"] = {**sandbox, "required": False}
     checks = {
         "startup": {"status": "ok"} if startup_complete else {"status": "error", "code": "not_complete"},
         "postgres": postgres,
@@ -218,8 +221,6 @@ async def get_readiness(
 ) -> dict[str, Any]:
     """返回带短缓存与 single-flight 的结构化接流量事实。"""
 
-    global _readiness_cache
-
     component_snapshot = _component_snapshot(startup_components)
     cache_key = (startup_complete, component_snapshot, id(_probe_postgres), id(_probe_redis), id(_probe_worker))
     now = time.monotonic()
@@ -230,13 +231,18 @@ async def get_readiness(
 
     job = _readiness_inflight.get(cache_key)
     if job is None:
-        job = asyncio.create_task(_compute_readiness(startup_complete=startup_complete, component_snapshot=component_snapshot))
+        job = asyncio.create_task(_refresh_readiness(cache_key, startup_complete=startup_complete, component_snapshot=component_snapshot))
         _readiness_inflight[cache_key] = job
-    try:
-        result = await asyncio.shield(job)
-    finally:
-        if job.done() and _readiness_inflight.get(cache_key) is job:
-            _readiness_inflight.pop(cache_key, None)
+    return copy.deepcopy(await asyncio.shield(job))
 
-    _readiness_cache = (cache_key, time.monotonic() + max(0.0, READINESS_CACHE_TTL_SECONDS), result)
-    return copy.deepcopy(result)
+
+async def _refresh_readiness(cache_key: tuple, *, startup_complete: bool, component_snapshot: tuple) -> dict[str, Any]:
+    """在探针结束时更新缓存并释放任务，即使所有请求都已取消。"""
+    global _readiness_cache
+
+    try:
+        result = await _compute_readiness(startup_complete=startup_complete, component_snapshot=component_snapshot)
+        _readiness_cache = (cache_key, time.monotonic() + max(0.0, READINESS_CACHE_TTL_SECONDS), result)
+        return result
+    finally:
+        _readiness_inflight.pop(cache_key, None)

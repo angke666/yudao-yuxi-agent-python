@@ -1,8 +1,16 @@
 # Container 沙盒后端
 
+## 简介
+
+此前执行环境只有每用户持久的 Cube 虚拟机，没有 KVM 节点时命令执行和依赖 shell 的 Skill 都不可用。新增容器后端，由独立 runner 按 Run 创建用完即弃的容器，默认断网、非 root、只读根。主目录和容器内软件随 Run 消失，runner 是单点，只适合单租户或可信代码。
+
 状态：implemented
 类型：feature
-Owner：backend/yuxi/modules/agents/runtime/sandbox/provider.py
+Owner：backend/yuxi/modules/sandbox/container/provider.py
+
+当前装配、命令执行入口与环境回收边界见[沙盒命令执行决定](2026-12-07-sandbox-command-execution-phase-one.md)。本记录保留 Container 首次接入时的设计和验证。
+
+通用同步 Exec 和对应取消接口已由[对话命令执行决定](2026-12-07-sandbox-command-execution-phase-one.md)退役。以下保留原方案的决策背景。
 
 ## 问题
 

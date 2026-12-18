@@ -13,6 +13,7 @@ import {
   Square,
   Brain,
   Calculator,
+  Computer,
   Database,
   FileEdit,
   FilePen,
@@ -23,15 +24,45 @@ import {
   Globe,
   HelpCircle,
   Image,
+  MousePointer2,
+  Monitor,
+  PanelsTopLeft,
+  Plug,
+  Unplug,
   SquareTerminal
 } from '@lucide/vue'
+import { getSkillIcon } from '../../../shared/lib/skill_icon_utils.js'
 
 export const TOOL_ICON_MAP = {
+  devices_list: Computer,
+  device_get: Monitor,
+  session_open: Plug,
+  session_close: Unplug,
+  command_execute: SquareTerminal,
+  command_status: SquareTerminal,
+  operation_status: Clock,
+  operation_cancel: Square,
+  command_cancel: Square,
+  files_list: Folder,
+  file_write: FilePen,
+  file_read: FileText,
+  computer_apps: PanelsTopLeft,
+  computer_windows: PanelsTopLeft,
+  computer_open: Computer,
+  computer_observe: Monitor,
+  computer_act: MousePointer2,
+  browser_open: Globe,
+  browser_observe: PanelsTopLeft,
+  browser_read: FileText,
+  browser_wait: Clock,
+  browser_exec: SquareTerminal,
+  browser_act: MousePointer2,
   ask_user_question: HelpCircle,
   create_session: CirclePlus,
   send_message: Send,
   submit_input: Send,
   cancel_turn: Square,
+  wait: Clock,
   wait_sessions: Clock,
   wait_inputs: Clock,
   get_result: FileCheck,
@@ -46,6 +77,8 @@ export const TOOL_ICON_MAP = {
   cmd: SquareTerminal,
   edit_file: FilePen,
   execute: SquareTerminal,
+  wait_command: Clock,
+  stop_command: Square,
   find_kb_document: FolderSearch,
   glob: FolderSearch,
   grep: FolderSearch,
@@ -73,4 +106,5 @@ export const TOOL_ICON_MAP = {
   write_file: FileEdit
 }
 
-export const getToolIcon = (toolId) => TOOL_ICON_MAP[toolId] || null
+export const getToolIcon = (toolId) =>
+  Object.hasOwn(TOOL_ICON_MAP, toolId) ? TOOL_ICON_MAP[toolId] : getSkillIcon(toolId, null)

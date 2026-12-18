@@ -12,9 +12,23 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from test.integration.support.postgres_schema import (
+    create_isolated_manager as _create_isolated_manager,
+)
+from test.integration.support.postgres_schema import (
+    drop_isolated_schema as _drop_isolated_schema,
+)
+from test.integration.support.postgres_schema import (
+    scoped_manager as _scoped_manager,
+)
 from yuxi.infrastructure.postgres.connection import postgres_conninfo
-from yuxi.modules.agents.models.sandbox import UserSandbox
-from yuxi.infrastructure.postgres.schema import BUSINESS_SCHEMA_VERSION, KNOWLEDGE_SCHEMA_VERSION, YUDAO_SCHEMA_VERSION
+from yuxi.infrastructure.postgres.schema import (
+    BUSINESS_SCHEMA_VERSION,
+    KNOWLEDGE_SCHEMA_VERSION,
+    YUDAO_SCHEMA_VERSION,
+    get_schema_versions,
+    require_current_schema,
+)
 from yuxi.migrations import main as schema_bootstrap
 from yuxi.migrations.schema import (
     create_business_tables,
@@ -23,20 +37,15 @@ from yuxi.migrations.schema import (
     ensure_business_schema,
     record_schema_version,
 )
-from yuxi.infrastructure.postgres.schema import get_schema_versions, require_current_schema
 from yuxi.modules.knowledge.models import KnowledgeBase
-from test.integration.support.postgres_schema import (
-    create_isolated_manager as _create_isolated_manager,
-    drop_isolated_schema as _drop_isolated_schema,
-    scoped_manager as _scoped_manager,
-)
+from yuxi.modules.sandbox.models import UserSandbox
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.self_managed_resources]
 
 
-@pytest.mark.parametrize("business,knowledge", [(2, 1), (3, 1), (4, 1), (5, 1), (6, 1), (7, 1), (8, 2), (1, 1), (1, 3)])
+@pytest.mark.parametrize("business,knowledge", [(2, 1), (3, 1), (4, 2), (8, 2), (1, 1), (1, 3)])
 async def test_incompatible_schema_is_rejected_without_modifying_data(monkeypatch, business, knowledge):
-    """历史及未来版本不再隐式升级，数据与两个版本均保持原值。"""
+    """初始化器不隐式升级旧库，业务数据与两个域的版本均须保持原值。"""
     schema, admin, engine, manager = await _create_isolated_manager("pytest_old_business")
     try:
         await create_business_tables(manager)
@@ -566,10 +575,11 @@ async def test_schema_version_is_persisted_and_runtime_validation_fails_closed()
                 )
             )
         await create_schema_version_table(manager)
-        await record_schema_version(manager, "business", 7)
-        with pytest.raises(RuntimeError, match="business=7"):
+        previous_version = BUSINESS_SCHEMA_VERSION - 1
+        await record_schema_version(manager, "business", previous_version)
+        with pytest.raises(RuntimeError, match=f"business={previous_version}"):
             await require_current_schema(manager)
-        assert await get_schema_versions(manager) == {"business": 7}
+        assert await get_schema_versions(manager) == {"business": previous_version}
         async with scoped_engine.connect() as connection:
             assert await connection.scalar(text("SELECT count(*) FROM sessions WHERE thread_id='legacy-thread'")) == 1
 
@@ -667,7 +677,14 @@ async def test_fresh_initializer_creates_complete_baseline_and_restarts_without_
         }
         async with engine.connect() as conn:
             tables = set((await conn.execute(text("SELECT tablename FROM pg_tables WHERE schemaname = current_schema()"))).scalars())
-            assert {"user_sandboxes", "sandbox_commands", "checkpoints", "checkpoint_blobs", "checkpoint_writes"} <= tables
+            assert {
+                "user_sandboxes",
+                "session_commands",
+                "sandbox_executions",
+                "checkpoints",
+                "checkpoint_blobs",
+                "checkpoint_writes",
+            } <= tables
             assert await conn.scalar(text("SELECT count(*) FROM checkpoint_migrations")) > 0
             paused_at = (
                 await conn.execute(
@@ -714,42 +731,4 @@ async def test_fresh_initializer_creates_complete_baseline_and_restarts_without_
             assert await conn.scalar(text("SELECT count(*) FROM knowledge_bases")) == 2
     finally:
         await pool.close()
-        await _drop_isolated_schema(schema, admin, engine)
-
-
-@pytest.mark.parametrize("version", [1, 99])
-async def test_mcp_credential_upgrade_is_explicit_and_preserves_existing_data(version):
-    """真实 PostgreSQL 证明重复升级保留旧值，未知版本在 DDL 前拒绝。"""
-    from yuxi.migrations.mcp_personal_credentials import upgrade_mcp_personal_credentials
-
-    schema, admin, engine, manager = await _create_isolated_manager("pytest_mcp_upgrade")
-    try:
-        await create_schema_version_table(manager)
-        await record_schema_version(manager, "business", version)
-        async with engine.begin() as conn:
-            await conn.execute(text("CREATE TABLE mcp_servers (slug TEXT PRIMARY KEY, headers JSONB)"))
-            await conn.execute(text("INSERT INTO mcp_servers VALUES ('existing', '{\"X-API-Key\":\"fixture-shared\"}')"))
-        if version == 99:
-            with pytest.raises(RuntimeError, match="business v1/v2"):
-                await upgrade_mcp_personal_credentials(manager)
-        else:
-            await upgrade_mcp_personal_credentials(manager)
-            await upgrade_mcp_personal_credentials(manager)
-        async with engine.connect() as conn:
-            assert await conn.scalar(text("SELECT headers FROM mcp_servers WHERE slug='existing'")) == {"X-API-Key": "fixture-shared"}
-            columns = (
-                (
-                    await conn.execute(
-                        text(
-                            "SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() "
-                            "AND table_name='mcp_servers'"
-                        )
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            assert ("api_key_header" in columns) == (version == 1)
-        assert (await get_schema_versions(manager))["business"] == (2 if version == 1 else 99)
-    finally:
         await _drop_isolated_schema(schema, admin, engine)

@@ -1,5 +1,10 @@
 # 芋道计量回执的列语义与独立 schema 版本域
 
+## 简介
+
+辅助模型调用曾把随机 UUID 当作运行号、把用途名当作操作号写入回执，导致回执无法关联真实运行；芋道表还占用了上游 business 版本号。本记录确定回执列语义与独立 yudao 版本域。
+
+
 状态：implemented
 类型：bug-fix
 Owner：backend/yuxi/modules/agents/services/managed_usage.py

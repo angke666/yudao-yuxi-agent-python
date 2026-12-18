@@ -1,8 +1,12 @@
+import { ABRIDGE_OPERATION_RECEIPT_TOOLS, ABRIDGE_TOOL_NAMES, parseAbridgeResult } from './abridgeToolResult.js'
+
 export const TOOL_NAME_MAP = {
+  ...ABRIDGE_TOOL_NAMES,
   create_session: '创建会话',
   send_message: '投递协作消息',
   submit_input: '提交工作',
   cancel_turn: '取消轮次',
+  wait: '等待协作结果',
   wait_sessions: '等待协作更新',
   wait_inputs: '等待任务结果',
   list_sessions: '查看会话',
@@ -15,6 +19,8 @@ export const TOOL_NAME_MAP = {
   bash: '执行命令',
   cmd: '执行命令',
   execute: '执行命令',
+  wait_command: '查询命令',
+  stop_command: '停止命令',
   run_shell_command: '执行命令',
   ls: '列出目录',
   list_directory: '列出目录',
@@ -140,6 +146,19 @@ export const getToolCallStatus = (toolCall) => {
   const result = parseToolCallResult(toolCall)
   const statuses = [toolCall?.status, toolCall?.tool_call_result?.status, result?.status]
   if (statuses.some((status) => status === 'error' || status === 'failed')) return 'error'
+  const toolId = getToolCallId(toolCall)
+  if (Object.hasOwn(ABRIDGE_TOOL_NAMES, toolId)) {
+    const receipt = parseAbridgeResult(getToolCallResultContent(toolCall))
+    if (receipt?.status === 'outcome_unknown') return 'incomplete'
+    // 取消回执可以携带操作终止的原因，查询或取消调用本身已完成。
+    if (ABRIDGE_OPERATION_RECEIPT_TOOLS.includes(toolId)) {
+      if (receipt?.status === 'cancelled') return 'completed'
+      if (receipt?.status === 'refused') return 'error'
+    }
+    if (receipt?.error || ['failed', 'error', 'rejected'].includes(receipt?.status)) return 'error'
+    if (receipt?.result?.timed_out ||
+      (typeof receipt?.result?.exit_code === 'number' && receipt.result.exit_code !== 0)) return 'error'
+  }
   // 已保存的旧搜索失败只有 error 正文，没有错误状态。
   if (
     ['web_search', 'tavily_search', 'doubao_search'].includes(getToolCallId(toolCall)) &&
@@ -160,7 +179,46 @@ export const getToolCallStatus = (toolCall) => {
   return 'running'
 }
 
-export const getToolCallDisplayStatus = (toolCall) => getToolCallStatus(toolCall)
+const COMMAND_STATES = {
+  starting: '等待启动',
+  running: '运行中',
+  timed_out: '已超时',
+  cancelled: '已取消',
+  not_started: '未启动',
+  unknown: '结果未知'
+}
+
+export function commandStatus({ status, exit_code: code, cancel_requested: cancelRequested }) {
+  if (status === 'running' && cancelRequested) return '已请求停止'
+  if (status === 'exited') {
+    if (code == null) return '已退出'
+    return code === 0 ? '已完成' : `执行失败 · 退出码 ${code}`
+  }
+  return COMMAND_STATES[status] || '结果未知'
+}
+
+/** 旧版 Shell 文本和工具错误沿用基础卡片。 */
+export function getCommandResult(toolCall) {
+  const name = getToolCallId(toolCall)
+  if (name !== 'execute' && name !== 'wait_command' && name !== 'stop_command') return null
+  const value = unwrapToolResultContent(getToolCallResultContent(toolCall))
+  if (name === 'wait_command' && Array.isArray(value)) return value.every(isCommandReceipt) ? value : null
+  return isCommandReceipt(value) ? value : null
+}
+
+function isCommandReceipt(value) {
+  return typeof value?.command_id === 'string' && (value.status === 'exited' || Object.hasOwn(COMMAND_STATES, value.status))
+}
+
+export function getToolCallDisplayStatus(toolCall) {
+  const status = getToolCallStatus(toolCall)
+  if (status !== 'completed') return status
+  const result = getCommandResult(toolCall)
+  if (result?.status === 'timed_out' || result?.status === 'not_started' ||
+    (result?.status === 'exited' && typeof result.exit_code === 'number' && result.exit_code !== 0)) return 'error'
+  if (result?.status === 'unknown' || result?.status === 'cancelled') return 'incomplete'
+  return status
+}
 
 export const normalizeToolCalls = (toolCalls, { includeHidden = false, mapToolCall } = {}) => {
   if (!Array.isArray(toolCalls)) return []

@@ -67,6 +67,7 @@ export default defineConfig({
           { text: '开发智能体后端', link: '/agents/agent-backend-development' },
           { text: '工具系统', link: '/agents/tools-system' },
           { text: '中间件', link: '/agents/middleware' },
+          { text: '开发插件', link: '/agents/plugin-development' },
           { text: 'Skills 管理', link: '/agents/skills-management' },
           { text: 'MCP 集成', link: '/agents/mcp-integration' },
           { text: '会话协作', link: '/agents/session-cooperation' },
@@ -109,6 +110,7 @@ export default defineConfig({
           { text: 'Agents Public API', link: '/advanced/agents-public-api' },
           { text: 'Web 反馈接口', link: '/advanced/agent-feedback' },
           { text: 'OIDC 认证', link: '/advanced/third-party-auth' },
+          { text: 'aBridge 设备接入', link: '/advanced/abridge' },
           { text: '按用户统计模型用量', link: '/advanced/model-usage-tracking' },
           { text: '品牌自定义', link: '/advanced/branding' }
         ]
@@ -121,14 +123,17 @@ export default defineConfig({
           { text: 'Agents API 维护索引', link: '/develop-guides/agents-api-alignment-plan' },
           { text: 'Yuxi Spec Loop', link: '/develop-guides/spec-loop' },
           { text: '工程信任系统', link: '/develop-guides/engineering-trust' },
-          { text: '并行 worktree 环境', link: '/develop-guides/parallel-worktree-environments' },
+          { text: '并行开发环境', link: '/develop-guides/parallel-worktree-environments' },
           {
             text: '文档与版本',
             collapsed: false,
             items: [
               { text: '文档编写与维护', link: '/develop-guides/documentation-guidelines' },
-              { text: '界面设计规范', link: '/develop-guides/design' },
+              { text: '文档改写示例', link: '/develop-guides/prose-examples' },
+              { text: '界面设计指南', link: '/develop-guides/design' },
               { text: '版本变更记录', link: '/develop-guides/changelog' },
+              { text: '0.8.1 候选更新说明', link: '/develop-guides/releases/0.8.1' },
+              { text: '0.8.1 架构沿革与清理评估', link: '/develop-guides/releases/0.8.1-history' },
               { text: '0.8.0 更新说明', link: '/develop-guides/releases/0.8.0' },
               { text: '开发路线图', link: '/develop-guides/roadmap' }
             ]

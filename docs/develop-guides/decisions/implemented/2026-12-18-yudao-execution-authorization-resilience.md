@@ -1,5 +1,10 @@
 # 芋道托管执行授权的缓存、重试与配置校验
 
+## 简介
+
+托管员工在模型和工具边界回查芋道授权时，原实现没有缓存、重试和启动配置校验，一次网络抖动就会把运行标成失败。本记录说明缓存、有限重试与撤权/不可用的区分方式。
+
+
 状态：implemented
 类型：architecture
 Owner：backend/yuxi/modules/identity/services/yudao_execution.py

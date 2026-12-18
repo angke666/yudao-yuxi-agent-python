@@ -4,13 +4,11 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { authApi } from '@/apis/auth_api'
 import { configureApiAuth } from '@/apis/auth_context'
-import { useAgentStore } from '@/modules/agents'
-import { useProjectsStore } from '@/modules/projects'
-import { useSessionFeedbackStore } from '@/modules/session'
 
 export const useUserStore = defineStore('user', () => {
   // 状态
-  const token = ref(isHosted() ? 'host-session' : nativeStorage('localStorage').getItem('user_token') || '')
+  const token = ref(isHosted() ? 'host-session' : nativeStorage('localStorage')?.getItem('user_token') || '')
+  const sessionRevision = ref(0)
   const userId = ref(null)
   const username = ref('')
   const uid = ref('')
@@ -33,8 +31,7 @@ export const useUserStore = defineStore('user', () => {
   // 动作
   /** 统一应用认证响应，保持响应式会话与持久 token 同步。 */
   function applySession(data) {
-    useProjectsStore().reset()
-    useSessionFeedbackStore().reset()
+    if (!isHosted() && globalThis.localStorage) localStorage.setItem('user_token', data.access_token)
     token.value = data.access_token
     userId.value = data.user_id ?? data.uid ?? null
     username.value = data.username
@@ -44,7 +41,7 @@ export const useUserStore = defineStore('user', () => {
     userRole.value = data.role
     departmentId.value = data.department_id || null
     departmentName.value = data.department_name || ''
-    if (!isHosted()) localStorage.setItem('user_token', data.access_token)
+    sessionRevision.value += 1
   }
 
   async function login(credentials) {
@@ -59,6 +56,7 @@ export const useUserStore = defineStore('user', () => {
   }
 
   function logout() {
+    const previousToken = token.value
     // 清除状态
     token.value = ''
     userId.value = null
@@ -69,15 +67,10 @@ export const useUserStore = defineStore('user', () => {
     userRole.value = ''
     departmentId.value = null
     departmentName.value = ''
+    sessionRevision.value += 1
 
-    // 清除 agentStore 状态，确保重新登录时能正确加载数据
-    const agentStore = useAgentStore()
-    agentStore.reset()
-    useProjectsStore().reset()
-    useSessionFeedbackStore().reset()
-
-    // 只清除 token
-    if (!isHosted()) localStorage.removeItem('user_token')
+    // 另一个标签页可能已经写入替代会话。
+    if (!isHosted() && globalThis.localStorage?.getItem('user_token') === previousToken) globalThis.localStorage?.removeItem('user_token')
   }
 
   async function initialize(admin) {
@@ -106,30 +99,6 @@ export const useUserStore = defineStore('user', () => {
     if (isHosted()) return hostHeaders()
     return {
       Authorization: `Bearer ${token.value}`
-    }
-  }
-
-  // 用户管理功能
-  async function getUsers({ pageSize = 100 } = {}) {
-    try {
-      const users = []
-      let skip = 0
-
-      while (true) {
-        const batch = await authApi.getUsers({ skip, limit: pageSize })
-        users.push(...batch)
-
-        if (batch.length < pageSize) {
-          break
-        }
-
-        skip += pageSize
-      }
-
-      return users
-    } catch (error) {
-      console.error('获取用户列表错误:', error)
-      throw error
     }
   }
 
@@ -172,12 +141,10 @@ export const useUserStore = defineStore('user', () => {
 
   // 上传头像
   async function uploadAvatar(file) {
+    const requestToken = token.value
     try {
       const data = await authApi.uploadAvatar(file)
-
-      // 更新本地头像状态
-      avatar.value = data.avatar_url
-
+      if (token.value === requestToken) avatar.value = data.avatar_url
       return data
     } catch (error) {
       console.error('头像上传错误:', error)
@@ -187,8 +154,10 @@ export const useUserStore = defineStore('user', () => {
 
   // 获取当前用户信息
   async function getCurrentUser() {
+    const requestToken = token.value
     try {
       const userData = await authApi.getCurrentUser()
+      if (token.value !== requestToken) return
 
       // 更新本地状态
       userId.value = userData.id
@@ -209,10 +178,10 @@ export const useUserStore = defineStore('user', () => {
 
   // 更新个人资料
   async function updateProfile(profileData) {
+    const requestToken = token.value
     try {
       const userData = await authApi.updateProfile(profileData)
-
-      // 更新本地状态
+      if (token.value !== requestToken) return userData
       if (typeof userData.username === 'string') {
         username.value = userData.username
       }
@@ -230,6 +199,7 @@ export const useUserStore = defineStore('user', () => {
   return {
     // 状态
     token,
+    sessionRevision,
     userId,
     username,
     uid,
@@ -253,7 +223,6 @@ export const useUserStore = defineStore('user', () => {
     initialize,
     checkFirstRun,
     getAuthHeaders,
-    getUsers,
     createUser,
     updateUser,
     deleteUser,
@@ -273,15 +242,6 @@ configureApiAuth({
     if (userStore.isLoggedIn) userStore.logout()
   }
 })
-
-// 检查当前用户是否有管理员权限
-export const checkAdminPermission = () => {
-  const userStore = useUserStore()
-  if (!userStore.isAdmin) {
-    throw new Error('需要管理员权限')
-  }
-  return true
-}
 
 // 检查当前用户是否有超级管理员权限
 export const checkSuperAdminPermission = () => {

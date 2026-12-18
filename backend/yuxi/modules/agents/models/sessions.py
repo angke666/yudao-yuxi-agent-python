@@ -14,6 +14,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import relationship
 
+from yuxi.infrastructure.postgres.base import JSON_VALUE
 from yuxi.infrastructure.postgres.base import BusinessBase as Base
 from yuxi.shared.datetime import utc_now
 
@@ -21,7 +22,7 @@ UNVIEWED_RUN_MARKER = "__unviewed__"
 
 
 class Session(Base):
-    """保存与 Thread 一对一的长期交互会话。"""
+    """Thread 的持久映射；id 是内部行主键，thread_id 是业务身份。"""
 
     __tablename__ = "sessions"
 
@@ -35,8 +36,6 @@ class Session(Base):
         default=lambda context: context.get_current_parameters()["thread_id"],
     )
     parent_thread_id = Column(String(64), ForeignKey("sessions.thread_id"), nullable=True, index=True)
-    cooperation_name = Column(String(64), nullable=False, default="root", server_default="root")
-    cooperation_path = Column(String(1024), nullable=False, default="/root", server_default="/root")
     created_by_run_id = Column(String(64), ForeignKey("agent_runs.id", use_alter=True), nullable=True)
     config_snapshot = Column(JSON, nullable=True)
     creation_request_id = Column(String(64), nullable=True, comment="新建 Session 幂等请求 ID")
@@ -53,6 +52,7 @@ class Session(Base):
     created_at = Column(DateTime(timezone=True), default=utc_now, comment="Creation time")
     updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now, comment="Update time")
     extra_metadata = Column(JSON, nullable=True, comment="Additional metadata")
+    agent_state_view = Column(JSON_VALUE, nullable=True)
 
     # Relationships
     messages = relationship("Message", back_populates="agent_session", cascade="all, delete-orphan")
@@ -73,10 +73,9 @@ class Session(Base):
             ["sessions.thread_id", "sessions.tree_root_thread_id", "sessions.uid", "sessions.project_id"],
             name="fk_sessions_parent_tree_owner",
         ),
-        UniqueConstraint("tree_root_thread_id", "cooperation_path", name="uq_sessions_tree_path"),
         CheckConstraint(
-            "(parent_thread_id IS NULL AND tree_root_thread_id = thread_id AND cooperation_path = '/root') "
-            "OR (parent_thread_id IS NOT NULL AND parent_thread_id <> thread_id)",
+            "(parent_thread_id IS NULL AND tree_root_thread_id = thread_id) "
+            "OR (parent_thread_id IS NOT NULL AND parent_thread_id <> thread_id AND tree_root_thread_id <> thread_id)",
             name="ck_sessions_tree_shape",
         ),
         ForeignKeyConstraint(

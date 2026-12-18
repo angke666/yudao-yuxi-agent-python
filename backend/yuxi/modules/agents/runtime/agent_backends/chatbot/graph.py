@@ -1,5 +1,6 @@
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from langchain.agents import create_agent
+from langchain.agents.middleware import before_model
 
 from yuxi.infrastructure.postgres.checkpointer import get_langgraph_checkpointer
 from yuxi.infrastructure.postgres.manager import pg_manager
@@ -17,43 +18,50 @@ from yuxi.modules.agents.runtime.middlewares import (
     ToolErrorGuardMiddleware,
     create_memory_middleware,
     create_summary_middleware_from_context,
+    create_tool_media_middleware,
 )
 from yuxi.modules.agents.runtime.middlewares.authorization import RuntimeAuthorizationMiddleware
-from yuxi.modules.agents.runtime.middlewares.cooperation import create_cooperation_middleware
+from yuxi.modules.agents.runtime.middlewares.command import CommandMiddleware
 from yuxi.modules.agents.runtime.middlewares.filesystem import create_agent_filesystem_middleware
+from yuxi.modules.agents.runtime.middlewares.plugins import PluginLoaderMiddleware, PluginMiddleware
 from yuxi.modules.agents.runtime.middlewares.skills import SkillsMiddleware
-from yuxi.modules.agents.runtime.sandbox.backend import create_agent_composite_backend
 from yuxi.modules.agents.runtime.tool_approval import create_tool_approval_middleware, normalize_tool_approval_mode
+from yuxi.modules.agents.runtime.workspace_files import create_agent_file_backend
+from yuxi.modules.extensions.plugins.registry import get_plugins
 from yuxi.modules.extensions.skills.runtime import sync_agent_context_skills
 from yuxi.modules.extensions.tools.runtime import resolve_configured_runtime_tools
 from yuxi.modules.models.chat import load_chat_model, resolve_chat_model_spec
 from yuxi.modules.workspace.runtime_paths import runtime_workdir_path
 
 
-async def _build_middlewares(context, backend, *, cleanup_model=None):
+async def _build_middlewares(context, file_backend, *, cleanup_model=None):
     """构建中间件列表"""
     middlewares = [
         # 最外层隔离普通工具异常，保留取消与 interrupt 的传播。
         ToolErrorGuardMiddleware(),
-        SteerMiddleware(),
-        create_agent_filesystem_middleware(
-            getattr(context, "tool_token_limit", DEFAULT_TOOL_RESULT_EVICTION_K_TOKENS) * 1024,
-            backend=backend,
-        ),
-        SkillsMiddleware(),
     ]
+    # 图片落盘在 Guard 内层，发布的结果携带保存路径。没有 Workdir 时工厂返回 None。
+    tool_media_middleware = create_tool_media_middleware(context)
+    if tool_media_middleware:
+        middlewares.append(tool_media_middleware)
+    middlewares.append(SteerMiddleware())
+
+    token_limit = getattr(context, "tool_token_limit", DEFAULT_TOOL_RESULT_EVICTION_K_TOKENS) * 1024
+    middlewares.append(create_agent_filesystem_middleware(token_limit, backend=file_backend))
+    if cleanup_model is None and context.run_id:
+        middlewares.append(CommandMiddleware())
+
+    middlewares.extend([SkillsMiddleware(), PluginLoaderMiddleware()])
+    selected_plugins = set(getattr(context, "plugins", []))
+    middlewares.extend(PluginMiddleware(plugin) for plugin in get_plugins() if plugin.plugin_id in selected_plugins)
     memory_middleware = None if cleanup_model else await create_memory_middleware(context)
     if memory_middleware:
         middlewares.append(memory_middleware)
-    # 清理只调用状态 API，也必须保留持久 checkpoint 的协作节点和通道。
-    cooperation_middleware = create_cooperation_middleware(context)
-    if cooperation_middleware:
-        middlewares.append(cooperation_middleware)
+    if context.run_id and getattr(context, "uid", None):
+        middlewares.append(_check_running_session)
     middlewares.extend(
         [
-            create_summary_middleware_from_context(context, backend=backend, model=cleanup_model)
-            if cleanup_model
-            else create_summary_middleware_from_context(context, backend=backend),
+            create_summary_middleware_from_context(context, backend=file_backend, model=cleanup_model or None),
             PatchToolCallsMiddleware(),
             # 网络类错误(断网/连接抖动)按预算(默认600s)持续重试，非网络错误按 max_retries
             # 次数重试——两者合并进 NetworkRetryMiddleware，避免拆成两个中间件后因装配顺序
@@ -75,7 +83,15 @@ async def _build_middlewares(context, backend, *, cleanup_model=None):
     middlewares.append(ImageInputCompatibilityMiddleware())
     # 统计经过授权和图片转换后实际交给 provider 的请求。
     middlewares.append(TokenUsageMiddleware())
-    context.middleware_tool_names = {tool.name for middleware in middlewares for tool in getattr(middleware, "tools", [])}
+    names = [tool.name for middleware in middlewares for tool in getattr(middleware, "tools", [])]
+    if len(names) != len(set(names)):
+        raise RuntimeError("插件与平台中间件工具名冲突")
+    context.plugin_tool_names = {
+        tool.name for middleware in middlewares if isinstance(middleware, PluginMiddleware) for tool in middleware.tools
+    }
+    context.middleware_tool_names = {
+        tool.name for middleware in middlewares if not isinstance(middleware, PluginMiddleware) for tool in getattr(middleware, "tools", [])
+    }
     return middlewares
 
 
@@ -84,7 +100,7 @@ class ChatbotAgent(BaseAgent):
     description = "基础的对话机器人，可以回答问题，可在配置中启用需要的工具。"
     context_schema = ChatBotContext
 
-    async def get_graph(self, *, context, checkpoint_only: bool = False, **kwargs):
+    async def get_graph(self, *, context, checkpoint_only: bool = False):
         """构建执行图；checkpoint_only 仅供归属已验证的取消服务使用状态 API。"""
         if checkpoint_only:
             model = CheckpointCleanupModel()
@@ -95,20 +111,20 @@ class ChatbotAgent(BaseAgent):
             if not getattr(context, "_runtime_prepared", False):
                 raise ValueError("构图需要已准备的 Context")
             await sync_agent_context_skills(context)
-            backend = create_agent_composite_backend(context)
+            file_backend = create_agent_file_backend(uid=context.uid, workdir_path=context.workdir_relative_path)
             model = load_chat_model(
                 fully_specified_name=resolve_chat_model_spec(context.model),
                 session_id=context.thread_id,
                 uid=context.uid,
                 max_retries=0,
+                metadata={"yuxi_session_model": True},
             )
+            middlewares = await _build_middlewares(context, file_backend)
             tools = await resolve_configured_runtime_tools(context)
             prompt = build_prompt_with_context(context)
-            middlewares = await _build_middlewares(context, backend)
-        for tool in tools:
-            if tool.name in context.middleware_tool_names and tool.name in context.mcp_tool_servers:
-                server = context.mcp_tool_servers[tool.name]
-                raise RuntimeError(f"工具名冲突：MCP '{server}' 的 '{tool.name}' 与 Backend 工具同名")
+            for tool in tools:
+                if tool.name in context.middleware_tool_names or tool.name in context.plugin_tool_names:
+                    raise RuntimeError(f"工具名冲突：本地工具 {tool.name} 与中间件工具同名")
         return create_agent(
             model=model,
             tools=tools,
@@ -117,3 +133,13 @@ class ChatbotAgent(BaseAgent):
             state_schema=ChatBotState,
             checkpointer=get_langgraph_checkpointer(pg_manager),
         )
+
+
+@before_model
+async def _check_running_session(state, runtime):
+    """每次请求模型前复查执行租约和整树停止意图。"""
+    from yuxi.modules.agents.services.turns import require_running_session
+
+    context = runtime.context
+    async with pg_manager.get_async_session_context() as db:
+        await require_running_session(db, run_id=context.run_id, uid=context.uid, worker_id=context.worker_id)

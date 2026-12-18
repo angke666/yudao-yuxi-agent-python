@@ -4,8 +4,9 @@ import { onClickOutside } from '@vueuse/core'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { message } from 'ant-design-vue'
-import { MessageCirclePlus, PanelLeft, Search } from '@lucide/vue'
+import { MessageCirclePlus, PanelLeft, Search, X } from '@lucide/vue'
 import { useChatThreadsStore } from '../model/chatThreads'
+import { useSessionRuntimeStore } from '../model/sessionRuntime'
 import { useChatUIStore } from '../model/chatUI'
 import { useProjectsStore } from '@/modules/projects'
 import { useInfoStore } from '@/modules/settings'
@@ -18,17 +19,19 @@ import GlobalSearchModal from './GlobalSearchModal.vue'
 const props = defineProps({
   panel: { type: Boolean, default: false },
   active: { type: Boolean, default: true },
-  visible: { type: Boolean, default: true }
+  visible: { type: Boolean, default: true },
+  canPin: { type: Boolean, default: false },
+  docked: { type: Boolean, default: false }
 })
 const route = useRoute()
 const router = useRouter()
 const chatThreadsStore = useChatThreadsStore()
+const runtime = useSessionRuntimeStore()
 const projectsStore = useProjectsStore()
 const infoStore = useInfoStore()
 const userStore = useUserStore()
 const {
   threads,
-  currentThreadId,
   hasLoadedThreads,
   threadsLoadError,
   hasMoreThreads,
@@ -36,16 +39,26 @@ const {
   threadCreationInFlight
 } = storeToRefs(chatThreadsStore)
 const { projects, isLoading: projectsLoading, error: projectsError } = storeToRefs(projectsStore)
-const { sessionsPinned, sessionPeekOpen, projectPendingId } = storeToRefs(useChatUIStore())
+const { sessionsAutoPin, sessionPeekOpen, projectPendingId } = storeToRefs(useChatUIStore())
 const sessionPanel = ref(null)
 const sessionTrigger = ref(null)
+const sessionSearchButton = ref(null)
 const sessionSearchOpen = ref(false)
+const sessionMenu = '.session-nav-dropdown'
+const sessionDialog = '.ant-modal-root:has(.rename-session-modal, .session-project-delete-modal)'
 const isAgentView = computed(() => ['AgentComp', 'AgentCompWithThreadId'].includes(route.name))
-const activeSessionThreadId = computed(() => (isAgentView.value ? currentThreadId.value : null))
+const activeSessionThreadId = computed(() =>
+  isAgentView.value ? route.params.thread_id || null : null
+)
 const productName = computed(() => infoStore.branding.name || 'Yuxi')
 const visible = computed(() =>
-  props.panel ? props.active && (sessionsPinned.value || sessionPeekOpen.value) : props.visible
+  props.panel ? props.active && (props.docked || sessionPeekOpen.value) : props.visible
 )
+const panelActionLabel = computed(() => {
+  if (!props.canPin) return '关闭对话列表'
+  return props.docked ? '收起对话侧栏' : '固定对话侧栏'
+})
+
 /** 侧栏与搜索只列顶层且未归档的会话；归档会话仍可经 URL 打开。 */
 const visibleThreads = computed(() =>
   hasLoadedThreads.value
@@ -55,41 +68,52 @@ const visibleThreads = computed(() =>
 const chatsLoading = computed(() => !hasLoadedThreads.value && !threadsLoadError.value)
 let sessionCloseTimer
 
-/** 打开临时面板，悬停不改变焦点与常驻偏好。 */
-function openSessionPeek() {
-  clearTimeout(sessionCloseTimer)
-  if (!props.active) return
-  sessionPeekOpen.value = true
-}
-
-/** 将点击和键盘入口的焦点移入当前面板。 */
-function openSessionPeekWithFocus() {
-  openSessionPeek()
+/** 浮层打开或入口消失时，把焦点移到对话列表。 */
+function focusSessionPanel() {
   void nextTick(() => {
-    if (props.active) sessionPanel.value?.querySelector('button')?.focus()
+    if (visible.value) sessionSearchButton.value?.focus()
   })
 }
 
-/** 保留正在接管导航操作的菜单与搜索弹窗。 */
-function hasOpenSessionOverlay() {
-  return [
-    ...document.querySelectorAll('.ant-dropdown, .ant-modal-wrap, .global-search-overlay')
-  ].some((el) => el.getClientRects().length)
+/** 鼠标经过触发区时打开列表，保留当前焦点。 */
+function openSessionPeek() {
+  cancelSessionPeekClose()
+  sessionPeekOpen.value = true
 }
 
-/** 指针离开后延迟收起临时面板，保留面板内键盘操作。 */
-function scheduleSessionPeekClose() {
-  if (!props.panel || !props.active) return
+/** 点击触发区或使用键盘时，把焦点交给列表。 */
+function openSessionPeekWithFocus() {
+  openSessionPeek()
+  focusSessionPanel()
+}
+
+/** 保留对话列表自己的菜单与弹窗。 */
+function hasOpenSessionOverlay() {
+  return sessionSearchOpen.value ||
+    [...document.querySelectorAll(`${sessionMenu}, ${sessionDialog} .ant-modal-wrap`)]
+      .some((element) => element.getClientRects().length)
+}
+
+/** 指针进入列表或触发区时，取消收起。 */
+function cancelSessionPeekClose() {
   clearTimeout(sessionCloseTimer)
+}
+
+/** 指针离开后留出跨过触发区与列表边缘的时间。 */
+function scheduleSessionPeekClose() {
+  if (!props.panel || !props.active || props.docked || !sessionPeekOpen.value) return
+  cancelSessionPeekClose()
   sessionCloseTimer = setTimeout(() => {
-    if (sessionPanel.value?.matches(':hover, :focus-within') || hasOpenSessionOverlay()) return
-    sessionPeekOpen.value = false
+    if (sessionTrigger.value?.matches(':hover') ||
+        sessionPanel.value?.matches(':hover, :focus-within') ||
+        hasOpenSessionOverlay()) return
+    closeSessionPeek()
   }, 200)
 }
 
 /** 关闭临时展示，显式退出时归还入口焦点。 */
 function closeSessionPeek(restoreFocus = false) {
-  clearTimeout(sessionCloseTimer)
+  cancelSessionPeekClose()
   sessionPeekOpen.value = false
   if (restoreFocus)
     void nextTick(() => {
@@ -97,11 +121,15 @@ function closeSessionPeek(restoreFocus = false) {
     })
 }
 
-/** 切换常驻偏好，收起立即保存并关闭面板。 */
-function toggleSessionsPinned() {
-  sessionsPinned.value = !sessionsPinned.value
-  if (sessionsPinned.value) openSessionPeek()
-  else closeSessionPeek(true)
+/** 仅在有空间常驻时改偏好，窄窗口的关闭只收起浮层。 */
+function toggleSessionPanel() {
+  if (props.canPin) sessionsAutoPin.value = !props.docked
+  if (!props.canPin || props.docked) closeSessionPeek(true)
+}
+
+/** 重选当前项没有路由变化，临时列表仍按已选中处理。 */
+function closeFloatingSelection(isCurrent) {
+  if (isCurrent && props.panel && !props.docked) closeSessionPeek(true)
 }
 
 /** 搜索入口由普通导航和对话面板各自展示。 */
@@ -115,7 +143,8 @@ function handleKeydown(event) {
     props.panel &&
     props.active &&
     event.key === 'Escape' &&
-    !sessionsPinned.value &&
+    !event.defaultPrevented &&
+    !props.docked &&
     sessionPeekOpen.value &&
     !hasOpenSessionOverlay()
   )
@@ -125,9 +154,9 @@ function handleKeydown(event) {
 onClickOutside(
   sessionPanel,
   () => {
-    if (props.panel && props.active) closeSessionPeek()
+    if (props.panel && props.active && !props.docked) closeSessionPeek()
   },
-  { ignore: [sessionTrigger, '.ant-dropdown', '.ant-modal-root', '.global-search-overlay'] }
+  { ignore: [sessionTrigger, sessionMenu, sessionDialog, '.global-search-overlay'] }
 )
 watch(
   () => userStore.userId,
@@ -144,6 +173,30 @@ watch(
   }
 )
 watch(
+  () => props.docked,
+  (docked, wasDocked) => {
+    if (!props.panel || !props.active) return
+    if (docked) {
+      const triggerFocused = document.activeElement === sessionTrigger.value
+      closeSessionPeek()
+      if (triggerFocused) focusSessionPanel()
+    } else if (wasDocked && !props.canPin) {
+      // 缩窗时保留用户正在操作的列表、菜单或搜索。
+      if (sessionPanel.value?.matches(':hover, :focus-within') || hasOpenSessionOverlay()) {
+        sessionPeekOpen.value = true
+      }
+    }
+  }
+)
+watch(
+  () => route.fullPath,
+  () => {
+    if (props.panel && props.active && !props.docked && sessionPeekOpen.value) {
+      closeSessionPeek(sessionPanel.value?.contains(document.activeElement))
+    }
+  }
+)
+watch(
   () => props.visible,
   (shown) => {
     if (!shown) sessionSearchOpen.value = false
@@ -153,41 +206,50 @@ onMounted(() => {
   if (props.panel) window.addEventListener('keydown', handleKeydown)
 })
 onUnmounted(() => {
-  clearTimeout(sessionCloseTimer)
+  cancelSessionPeekClose()
   if (props.panel) window.removeEventListener('keydown', handleKeydown)
 })
 defineExpose({ openSessionSearch, sessionSearchOpen })
 
-/** 项目加载失败保留原来的重试入口。 */
-const loadProjects = () => projectsStore.loadProjects()
-/** 首次对话列表加载失败时重新读取。 */
-const retryChats = () => chatThreadsStore.loadThreads().catch(() => {})
-const handleSelectChat = (threadId) => {
-  if (!threadId) return
-  if (!chatThreadsStore.setCurrentThreadId(threadId)) return
-  router.push({ name: 'AgentCompWithThreadId', params: { thread_id: threadId } })
+/** 已有列表时刷新失败才提示；首次失败仍只用行内错误。 */
+const loadProjects = () => {
+  const refresh = projectsStore.hasLoaded
+  return projectsStore.loadProjects().catch(() => {
+    if (refresh) message.error('项目刷新失败')
+  })
 }
-
-const handleSearchThreadFound = (thread) => {
-  chatThreadsStore.upsertThread(thread)
+const chatsRefreshing = ref(false)
+/** 手动重新读取对话，刷新期间保留已有列表。 */
+const retryChats = async () => {
+  chatsRefreshing.value = true
+  try {
+    await chatThreadsStore.loadThreads()
+  } catch {
+    // 请求错误由对话 store 统一提示。
+  } finally {
+    chatsRefreshing.value = false
+  }
+}
+const handleSelectChat = (threadId) => {
+  if (!threadId || threadCreationInFlight.value) return
+  closeFloatingSelection(threadId === activeSessionThreadId.value)
+  return router.push({ name: 'AgentCompWithThreadId', params: { thread_id: threadId } })
 }
 
 const handleSearchSelectThread = (thread) => {
   if (!thread?.id) return
-  chatThreadsStore.upsertThread(thread)
   handleSelectChat(thread.id)
 }
 
 const handleCreateSessionFromSearch = () => {
-  if (!chatThreadsStore.setCurrentThreadId(null)) return
-  router.push({ name: 'AgentComp' })
+  if (threadCreationInFlight.value) return
+  closeFloatingSelection(route.fullPath === router.resolve({ name: 'AgentComp' }).fullPath)
+  return router.push({ name: 'AgentComp' })
 }
 
-const handleCreateProjectChat = async (projectId) => {
+const handleCreateProjectChat = (projectId) => {
   if (!projectId || projectPendingId.value || threadCreationInFlight.value) return
-  const initiatingUserId = userStore.userId
-  await router.push({ name: 'AgentComp', query: { project_id: projectId } })
-  if (userStore.userId === initiatingUserId) chatThreadsStore.setCurrentThreadId(null)
+  return router.push({ name: 'AgentComp', query: { project_id: projectId } })
 }
 
 const searchWorkspace = (query) => searchWorkspaceFiles(query)
@@ -201,9 +263,11 @@ const handleSearchSelectFile = (entry) => {
 const handleArchiveChat = async (threadId) => {
   if (!threadId) return
   const initiatingUserId = userStore.userId
+  const state = runtime.peekThreadState(threadId)
   try {
-    await chatThreadsStore.archiveThread(threadId)
+    const detail = await chatThreadsStore.archiveThread(threadId)
     if (userStore.userId !== initiatingUserId) return
+    if (state) runtime.applyThreadDetail(threadId, detail, state)
     if (route.params.thread_id === threadId) {
       await router.replace({ name: 'AgentComp' })
     }
@@ -213,8 +277,10 @@ const handleArchiveChat = async (threadId) => {
 }
 
 const handleRenameChat = async ({ chatId, title }) => {
+  const state = runtime.peekThreadState(chatId)
   try {
-    await chatThreadsStore.updateThread(chatId, title)
+    const detail = await chatThreadsStore.updateThread(chatId, title)
+    if (state) runtime.applyThreadDetail(chatId, detail, state)
   } catch (error) {
     console.warn('重命名对话失败:', error)
   }
@@ -223,8 +289,10 @@ const handleRenameChat = async ({ chatId, title }) => {
 const handleTogglePinChat = async (threadId) => {
   const thread = threads.value.find((item) => item.id === threadId)
   if (!thread) return
+  const state = runtime.peekThreadState(threadId)
   try {
-    await chatThreadsStore.updateThread(threadId, null, !thread.yuxi.is_pinned)
+    const detail = await chatThreadsStore.updateThread(threadId, null, !thread.yuxi.is_pinned)
+    if (state) runtime.applyThreadDetail(threadId, detail, state)
     await chatThreadsStore.loadThreads()
   } catch (error) {
     console.warn('更新置顶状态失败:', error)
@@ -260,7 +328,9 @@ const handleDeleteProject = async (projectId) => {
     })
     if (userStore.userId !== initiatingUserId) return
     projectsStore.removeProject(projectId)
-    if (removedThreadIds.includes(route.params.thread_id)) {
+    const routedThreadId = route.params.thread_id
+    if (removedThreadIds.includes(routedThreadId) ||
+        runtime.peekThreadState(routedThreadId)?.detail?.yuxi.project_id === projectId) {
       await router.replace({ name: 'AgentComp' })
     }
     message.success('项目已删除，其中对话已归档，项目文件夹已保留')
@@ -272,22 +342,18 @@ const handleDeleteProject = async (projectId) => {
 }
 </script>
 <template>
-  <div class="session-navigation" :class="{ 'session-panel-shell': panel }">
-    <div
-      v-if="panel && active && !sessionsPinned"
+  <div v-show="!panel || active" class="session-navigation" :class="{ 'session-panel-shell': panel }">
+    <button
+      v-if="panel && active && !docked"
       ref="sessionTrigger"
+      type="button"
       class="session-peek-region"
-      role="button"
-      tabindex="0"
       aria-label="显示对话列表"
       aria-controls="sidebar-session-panel"
       :aria-expanded="sessionPeekOpen"
       @mousemove="openSessionPeek"
       @mouseleave="scheduleSessionPeekClose"
-      @focusout="scheduleSessionPeekClose"
       @click="openSessionPeekWithFocus"
-      @keydown.enter.prevent="openSessionPeekWithFocus"
-      @keydown.space.prevent="openSessionPeekWithFocus"
       @keydown.down.prevent="openSessionPeekWithFocus"
     />
     <Transition name="session-panel">
@@ -296,8 +362,8 @@ const handleDeleteProject = async (projectId) => {
         ref="sessionPanel"
         v-show="visible"
         class="session-navigation-content"
-        :class="{ 'session-panel-floating': panel && !sessionsPinned }"
-        @mouseenter="panel && visible && openSessionPeek()"
+        :class="{ 'session-panel-floating': panel && !docked }"
+        @mouseenter="cancelSessionPeekClose"
         @mouseleave="scheduleSessionPeekClose"
         @focusout="scheduleSessionPeekClose"
       >
@@ -307,6 +373,7 @@ const handleDeleteProject = async (projectId) => {
           </router-link>
           <div class="session-panel-actions">
             <button
+              ref="sessionSearchButton"
               type="button"
               class="lucide-icon-btn"
               :class="{ active: sessionSearchOpen }"
@@ -319,12 +386,12 @@ const handleDeleteProject = async (projectId) => {
             <button
               type="button"
               class="lucide-icon-btn"
-              :aria-label="sessionsPinned ? '收起对话侧栏' : '展开对话侧栏'"
-              :title="sessionsPinned ? '收起对话侧栏' : '展开对话侧栏'"
-              :aria-expanded="sessionsPinned"
-              @click="toggleSessionsPinned"
+              :aria-label="panelActionLabel"
+              :title="panelActionLabel"
+              @click="toggleSessionPanel"
             >
-              <PanelLeft :size="17" aria-hidden="true" />
+              <PanelLeft v-if="canPin" :size="17" aria-hidden="true" />
+              <X v-else :size="17" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -334,6 +401,7 @@ const handleDeleteProject = async (projectId) => {
             class="session-panel-new-chat"
             :class="{ active: route.name === 'AgentComp' }"
             active-class=""
+            @click="closeFloatingSelection(route.fullPath === router.resolve({ name: 'AgentComp' }).fullPath)"
           >
             <MessageCirclePlus class="icon" :size="18" aria-hidden="true" />
             <span class="nav-text">新建对话</span>
@@ -345,9 +413,11 @@ const handleDeleteProject = async (projectId) => {
           :current-chat-id="activeSessionThreadId"
           :chats-list="visibleThreads"
           :chats-loading="chatsLoading"
+          :chats-refreshing="chatsRefreshing"
           :chats-error="threadsLoadError"
           :projects="projects"
           :projects-loading="projectsLoading && !projectsStore.hasLoaded"
+          :projects-refreshing="projectsLoading"
           :projects-error="projectsStore.hasLoaded ? '' : projectsError"
           :project-pending-id="projectPendingId"
           :has-more-chats="hasMoreThreads"
@@ -375,7 +445,6 @@ const handleDeleteProject = async (projectId) => {
       file-scope-hint="仅搜索个人空间，不包含知识库文件。"
       @select-thread="handleSearchSelectThread"
       @create-thread="handleCreateSessionFromSearch"
-      @thread-found="handleSearchThreadFound"
       @select-file="handleSearchSelectFile"
     />
   </div>
@@ -405,7 +474,7 @@ const handleDeleteProject = async (projectId) => {
 .session-panel-shell {
   position: absolute;
   inset: 0 auto 0 0;
-  width: 250px;
+  width: var(--session-panel-width);
   z-index: 13;
   pointer-events: none;
 }
@@ -415,7 +484,7 @@ const handleDeleteProject = async (projectId) => {
   top: 0;
   bottom: 0;
   left: 0;
-  width: 250px;
+  width: var(--session-panel-width);
   pointer-events: auto;
   background: var(--session-navigation-bg);
   // 左缘紧贴图标栏的 border-right，不再自绘 border-left，避免出现双层边框
@@ -447,20 +516,22 @@ const handleDeleteProject = async (projectId) => {
 }
 .session-peek-region {
   position: absolute;
-  top: 0;
-  left: 0;
+  inset: 0 auto auto 0;
   width: 64px;
   height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
   pointer-events: auto;
+
   &:focus-visible {
     outline: 2px solid var(--main-color);
     outline-offset: -4px;
-    border-radius: 6px;
+
     &::after {
       content: '对话';
-      display: grid;
-      height: 100%;
-      place-items: center;
       color: var(--gray-600);
       font-size: 12px;
     }
@@ -555,11 +626,6 @@ const handleDeleteProject = async (projectId) => {
   &:focus-visible {
     outline: 2px solid var(--main-color);
     outline-offset: -2px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .session-panel-shell .session-navigation-content {
-    transition: none;
   }
 }
 </style>

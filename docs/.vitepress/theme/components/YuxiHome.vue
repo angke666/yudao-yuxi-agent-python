@@ -10,8 +10,8 @@ const MASCOT_IMAGE = `${OSS_ASSET_BASE}/yuxi-mascot-cutout.png`
 const docPaths = [
   {
     title: '第一次部署 Yuxi',
-    desc: '准备 Docker、Cube 执行节点与模型 API，启动服务并完成首次登录。',
-    link: '/intro/quick-start',
+    desc: '准备 Docker 与模型 API，选择沙盒，启动服务并完成首次登录。',
+    link: '/intro/quick-start.html',
     action: '打开快速开始',
     character: `${OSS_ASSET_BASE}/characters/deploy-run.png`,
     characterWidth: 1221,
@@ -22,7 +22,7 @@ const docPaths = [
   {
     title: '让智能体使用知识',
     desc: '创建知识库、上传文档，并验证检索和知识图谱。',
-    link: '/intro/knowledge-base',
+    link: '/intro/knowledge-base.html',
     action: '学习知识库',
     character: `${OSS_ASSET_BASE}/characters/knowledge-think.png`,
     characterWidth: 1024,
@@ -32,7 +32,7 @@ const docPaths = [
   {
     title: '编排 Agent 能力',
     desc: '配置模型、Skills、MCP、工具与协作会话。',
-    link: '/agents/agents-config',
+    link: '/agents/agents-config.html',
     action: '进入智能体开发',
     character: `${OSS_ASSET_BASE}/characters/agent-confident.png`,
     characterWidth: 1145,
@@ -127,8 +127,7 @@ function scrollToScene(index) {
   if (!panel) return
 
   // 平滑滚动途中会依次掠过后面的面板，若在此提前置为当前步骤，高亮会先跳过去再跳回来。
-  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  panel.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' })
+  panel.scrollIntoView({ behavior: 'smooth', block: 'center' })
 }
 
 // 面板进入视口中部判定带时接管当前步骤；当前步骤离开后交给带内仍可见的面板，避免高亮滞留在已滚出中线的截图上。
@@ -162,8 +161,6 @@ const lazyImageObservers = new WeakMap()
 // 进入视口后只播放一次，并在节点卸载时释放观察器。
 const vReveal = {
   mounted(el) {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-
     el.classList.add('yx-reveal')
     const observer = new IntersectionObserver((entries) => {
       if (!entries.some((entry) => entry.isIntersecting)) return
@@ -217,8 +214,6 @@ let animationFrame = 0
 let context = null
 let lastFrameAt = 0
 let loopStartedAt = 0
-let motionQuery = null
-let themeObserver = null
 
 /** 返回当前主题对应的像素场景色板。 */
 function getPalette() {
@@ -429,24 +424,14 @@ function renderLoop(timestamp) {
   animationFrame = window.requestAnimationFrame(renderLoop)
 }
 
-/** 根据系统动效偏好启动动态或静态场景。 */
+/** 重置场景计时并启动动画。 */
 function restartRendering() {
   window.cancelAnimationFrame(animationFrame)
   animationFrame = 0
   lastFrameAt = 0
   loopStartedAt = 0
 
-  if (motionQuery?.matches) {
-    drawScene(0.72)
-    return
-  }
-
   animationFrame = window.requestAnimationFrame(renderLoop)
-}
-
-/** 在主题变化时刷新静态降级帧。 */
-function handleThemeChange() {
-  if (motionQuery?.matches) drawScene(0.72)
 }
 
 /** 在页面重新可见时恢复动画循环。 */
@@ -468,11 +453,7 @@ onMounted(() => {
   canvas.width = LOGICAL_SIZE
   canvas.height = LOGICAL_SIZE
   context = canvas.getContext('2d', { alpha: true })
-  motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
-  motionQuery.addEventListener('change', restartRendering)
   document.addEventListener('visibilitychange', handleVisibilityChange)
-  themeObserver = new MutationObserver(handleThemeChange)
-  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
   restartRendering()
 })
 
@@ -480,9 +461,7 @@ onBeforeUnmount(() => {
   window.cancelAnimationFrame(animationFrame)
   sceneObserver?.disconnect()
   sceneObserver = null
-  motionQuery?.removeEventListener('change', restartRendering)
   document.removeEventListener('visibilitychange', handleVisibilityChange)
-  themeObserver?.disconnect()
 })
 </script>
 
@@ -510,7 +489,7 @@ onBeforeUnmount(() => {
           <h1>让知识真正参与<br>每一次行动</h1>
           <p>把团队知识、工具与多智能体执行接进一个可私有部署的工作台。</p>
           <div class="yx-actions">
-            <a class="yx-button yx-button--primary" :href="withBase('/intro/quick-start')">开始部署</a>
+            <a class="yx-button yx-button--primary" :href="withBase('/intro/quick-start.html')">开始部署</a>
             <a class="yx-button yx-button--secondary" :href="GITHUB" target="_blank" rel="noreferrer">查看 GitHub</a>
           </div>
         </div>
@@ -677,7 +656,7 @@ onBeforeUnmount(() => {
             <div class="yx-capabilities__intro">
               <span>可私有部署</span>
               <h3>数据、模型与权限由你的团队掌握</h3>
-              <a :href="withBase('/intro/project-overview')">认识 Yuxi <span aria-hidden="true">→</span></a>
+              <a :href="withBase('/intro/project-overview.html')">认识 Yuxi <span aria-hidden="true">→</span></a>
             </div>
             <dl>
               <div v-for="group in capabilityGroups" :key="group.label">
@@ -696,10 +675,10 @@ onBeforeUnmount(() => {
             <h2>用 Docker Compose 启动完整拓扑</h2>
             <p>准备 Docker 和模型 API，默认使用 Container 沙盒，无需额外执行节点。0.8 使用独立数据目录全新部署。</p>
             <div class="yx-inline-links">
-              <a :href="withBase('/intro/quick-start')">阅读完整教程</a>
-              <a :href="withBase('/advanced/container-sandbox')">了解 Container 沙盒</a>
-              <a :href="withBase('/develop-guides/releases/0.8.0')">0.8.0 更新说明</a>
-              <a :href="withBase('/advanced/deployment')">生产部署与升级</a>
+              <a :href="withBase('/intro/quick-start.html')">阅读完整教程</a>
+              <a :href="withBase('/advanced/container-sandbox.html')">了解 Container 沙盒</a>
+              <a :href="withBase('/develop-guides/releases/0.8.0.html')">0.8.0 更新说明</a>
+              <a :href="withBase('/advanced/deployment.html')">生产部署与升级</a>
             </div>
           </div>
 
@@ -753,7 +732,7 @@ docker compose --profile container up --build -d</code></pre>
             </div>
             <div class="yx-community__actions">
               <a class="yx-button yx-button--primary" :href="DEMO" target="_blank" rel="noreferrer">观看演示</a>
-              <a class="yx-button yx-button--secondary" :href="withBase('/develop-guides/contributing')">参与贡献</a>
+              <a class="yx-button yx-button--secondary" :href="withBase('/develop-guides/contributing.html')">参与贡献</a>
             </div>
           </div>
         </div>
@@ -1812,35 +1791,6 @@ docker compose --profile container up --build -d</code></pre>
 
   .yx-tour__step {
     padding: 8px 18px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .yx-home *,
-  .yx-home *::before,
-  .yx-home *::after {
-    scroll-behavior: auto !important;
-    transition-duration: .01ms !important;
-    animation-duration: .01ms !important;
-    animation-iteration-count: 1 !important;
-  }
-
-  .yx-marquee__row {
-    overflow-x: auto;
-    mask-image: none;
-  }
-
-  .yx-marquee__track {
-    animation: none;
-  }
-
-  .pixel-mascot__character {
-    animation: none;
-  }
-
-  .yx-reveal {
-    opacity: 1;
-    transform: none;
   }
 }
 </style>

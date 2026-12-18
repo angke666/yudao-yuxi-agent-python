@@ -1,12 +1,18 @@
 # Ant Design 按钮统一图标布局
 
+## 简介
+
+页面上的 Ant Design 按钮只要用 Lucide 图标，图标和文字就挤在一起，因为间距规则只识别 Ant 自带图标；已有按钮又各自写了 gap 或依赖 Ant 原生 margin，两套写法并存。决定在共享样式里统一所有 Ant 按钮的居中布局和 8px 图文间距，并清掉重复的外边距。按钮的业务布局和显式尺寸仍由调用方决定，禁用和加载行为不变。
+
 状态：implemented
 类型：bug-fix
 Owner：frontend/src/assets/css/antd.less
 
 ## 问题
 
-Ant Design Vue 4 的按钮间距选择器识别 `.anticon`，Lucide 的 SVG 使用 `.lucide`。未添加局部 flex 样式的按钮缺少图文间距，现有按钮又分别使用 gap 与 Ant 原生 margin，无法统一对齐。
+Ant Design Vue 4 用 `.anticon` 选择器给图标加间距，Lucide 的 SVG 类名是 `.lucide`，选不中。所以只有带 Ant 原生图标的按钮有图文间距，换成 Lucide 图标的按钮只要没写局部 flex 样式，图标和文字就贴在一起。
+
+项目里已有的按钮又分别靠 gap 和 Ant 原生 margin 控制间距，两种写法混用，对齐无法统一。
 
 ## 决策
 
@@ -14,7 +20,7 @@ Ant Design Vue 4 的按钮间距选择器识别 `.anticon`，Lucide 的 SVG 使�
 
 共享 `antd.less` 为 `button.ant-btn` 与 `a.ant-btn` 提供居中 flex 布局及 8px 图文间距，清除 Ant 图标与文字之间、加载图标内部的重复 margin。图标不收缩，保留调用方指定的尺寸。主入口继续导入共享样式，按钮的 props、slots、事件、禁用和加载机制由 Ant Design 拥有。
 
-`main.css` 删除重复的 Ant 按钮图标适配规则，保留原生按钮使用的 `lucide-icon-btn`。业务按钮复用共享居中与 gap，局部样式只维护业务布局。设计规范明确 Ant 按钮使用 `#icon`，纯图标按钮提供可访问名称。
+`main.css` 删除重复的 Ant 按钮图标适配规则，保留原生按钮使用的 `lucide-icon-btn`。业务按钮复用共享居中与 gap，局部样式只维护业务布局。[贡献指南](../../contributing.md#前端)明确 Ant 按钮使用 `#icon`，纯图标按钮提供可访问名称。
 
 ## 替代方案
 

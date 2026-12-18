@@ -31,6 +31,12 @@ export function featureFor(route) {
   if (route.path === '/extensions') return tab || 'knowledge'
   if (route.path === '/workspace') return 'space'
   if (route.path === '/dashboard') return tab === 'feedback' ? 'feedback' : 'analytics'
+  if (route.path === '/system-manage')
+    return (
+      { providers: 'models', integration: 'integration', overview: 'analytics', feedback: 'feedback' }[
+        tab
+      ] || null
+    )
   if (route.path === '/agent' || route.path.startsWith('/agent/')) return 'chat'
   return null
 }

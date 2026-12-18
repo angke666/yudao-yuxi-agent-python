@@ -33,10 +33,17 @@ def create_tool_approval_middleware(
             "write_file": {"allowed_decisions": _ALLOWED_DECISIONS, "when": write_requires_approval},
             "edit_file": {"allowed_decisions": _ALLOWED_DECISIONS, "when": write_requires_approval},
             "execute": {"allowed_decisions": _ALLOWED_DECISIONS},
+            "stop_command": {"allowed_decisions": _ALLOWED_DECISIONS},
+            "upsert_scheduled_task": {"allowed_decisions": _ALLOWED_DECISIONS, "when": _creates_scheduled_task},
         }
     for name in get_required_approval_tools():
         interrupt_on[name] = {"allowed_decisions": _ALLOWED_DECISIONS}
     return HumanInTheLoopMiddleware(interrupt_on=interrupt_on) if interrupt_on else None
+
+
+def _creates_scheduled_task(request) -> bool:
+    """按工具的 job_id 约定识别新建任务。"""
+    return request.tool_call["args"].get("job_id") is None
 
 
 def _project_write_requires_approval(current_project_path: str):

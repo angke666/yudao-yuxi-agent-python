@@ -33,10 +33,7 @@ async def test_cleanup_reconciler_keeps_pending_run_for_dispatch_recovery(monkey
         async def list_pending_runtime_cleanups(self):
             return [run]
 
-        async def get_run(self, _run_id):
-            return run
-
-    cleanup = AsyncMock(return_value=True)
+    cleanup = AsyncMock(return_value=SimpleNamespace(id=run.id, status="pending", runtime_cleanup_pending=False))
     dispatch = AsyncMock()
     settlement = AsyncMock()
     monkeypatch.setattr(leases.pg_manager, "get_async_session_context", session_context)
@@ -52,22 +49,3 @@ async def test_cleanup_reconciler_keeps_pending_run_for_dispatch_recovery(monkey
     cleanup.assert_awaited_once_with(run)
     dispatch.assert_not_awaited()
     settlement.assert_not_awaited()
-
-
-async def test_stale_cleanup_does_not_touch_commands_of_new_attempt(monkeypatch, tmp_path):
-    """清理候选已被处理并重新领取时，不得终止新 attempt 的命令。"""
-    marker = tmp_path / "new-attempt-command"
-    marker.write_text("running")
-    current = SimpleNamespace(id="run-1", uid="user-1", status="running", runtime_cleanup_pending=False)
-    db = SimpleNamespace(scalar=AsyncMock(return_value=current), flush=AsyncMock())
-
-    @asynccontextmanager
-    async def session_context():
-        yield db
-
-    provider = SimpleNamespace(cleanup_run=lambda *_: marker.unlink())
-    monkeypatch.setattr(leases.pg_manager, "get_async_session_context", session_context)
-    monkeypatch.setattr(lifecycle, "get_sandbox_provider", lambda: provider)
-    stale = SimpleNamespace(id="run-1", uid="user-1", runtime_cleanup_pending=True)
-    assert await leases.complete_run_runtime_cleanup(stale)
-    assert marker.read_text() == "running"

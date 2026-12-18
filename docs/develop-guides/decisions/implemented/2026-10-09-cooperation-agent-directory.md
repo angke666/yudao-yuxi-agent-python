@@ -1,5 +1,9 @@
 # 协作中的 Agent 发现与选择
 
+## 简介
+
+模型能建协作会话、查整树成员，却不能发现可调用的智能体，也不能把工作交给另一份配置。决定新增只给名称和描述的智能体目录，创建子会话时可指定目标智能体，不指定时沿用派发方配置。指定时按当前用户校验权限并冻结配置，重放不会更换目标智能体。
+
 状态：implemented
 类型：feature
 Owner：backend/yuxi/modules/agents/services/cooperation.py
@@ -12,7 +16,7 @@ Owner：backend/yuxi/modules/agents/services/cooperation.py
 
 ## 决策
 
-Agent 发现与配置选择补充[统一 Session 协作模型](./2026-10-03-session-cooperation.md)，其会话身份、输入队列、共享环境与等待机制继续沿用。
+Agent 发现与配置选择补充[统一 Session 协作模型](./2026-10-03-session-cooperation.md)，其会话身份、输入队列、共享环境与等待机制继续沿用。`list_agents` 的装配由[会话协作插件决定](./2026-12-11-session-cooperation-plugin.md)接替。
 
 ### 实现方案
 

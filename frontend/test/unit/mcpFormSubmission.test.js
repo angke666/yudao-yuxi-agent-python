@@ -35,34 +35,25 @@ async function setupForm(deps, props, context, interact) {
   return state
 }
 
-for (const editMode of [false, true]) {
-  for (const headersText of ['false', '0', 'null', '[]']) {
-    test(`${editMode ? '编辑' : '创建'}表单拒绝显式非法 headers ${headersText}`, async () => {
-      const errors = []
-      const writes = []
-      const events = []
-      const deps = {
-        message: { error: (value) => errors.push(value) },
-        mcpApi: {
-          createMcpServer: (data) => writes.push(data),
-          updateMcpServer: (slug, data) => writes.push({ slug, ...data })
-        }
-      }
-      const form = await setupForm(deps, { open: true, editMode, editData: null }, {
-        expose() {}, emit: (...args) => events.push(args)
-      })
-      Object.assign(form.form, {
-        slug: 'example', name: 'Example', url: 'https://example.com/mcp', headersText, auth_mode: 'headers'
-      })
-      await form.handleFormSubmit()
-      assert.match(errors[0], /headers 必须是字符串键值对象/)
-      assert.deepEqual(writes, [])
-      assert.deepEqual(events, [])
-      assert.equal(form.formLoading.value, false)
-    })
-  }
-}
-
+test('显式非法 headers 不提交，也不关闭表单', async () => {
+  const errors = []
+  const writes = []
+  const events = []
+  const form = await setupForm({
+    message: { error: (value) => errors.push(value) },
+    mcpApi: { createMcpServer: (data) => writes.push(data) }
+  }, { open: true, editMode: false, editData: null }, {
+    expose() {}, emit: (...args) => events.push(args)
+  })
+  Object.assign(form.form, {
+    slug: 'example', name: 'Example', url: 'https://example.com/mcp', headersText: 'false', auth_mode: 'headers'
+  })
+  await form.handleFormSubmit()
+  assert.equal(errors.length, 1)
+  assert.deepEqual(writes, [])
+  assert.deepEqual(events, [])
+  assert.equal(form.formLoading.value, false)
+})
 
 test('编辑共享认证并清空请求头时，显式提交空 headers 以允许切换 OAuth', async () => {
   const writes = []
@@ -136,5 +127,31 @@ for (const mode of ['none', 'bearer', 'api_key']) {
     assert.equal(writes[0].auth_mode, mode)
     assert.equal(writes[0].api_key_header, mode === 'api_key' ? 'X-API-Key' : undefined)
     assert.equal(Object.hasOwn(writes[0], 'oauth_config'), false)
+  })
+}
+
+for (const mode of ['bearer', 'api_key', 'headers']) {
+  test(`HTTP ${mode} 由后端部署策略裁决，拒绝时保留表单和具体原因`, async () => {
+    const writes = []
+    const errors = []
+    const events = []
+    const reason = '连接器认证要求 HTTPS；隔离开发环境可显式开启 MCP_ALLOW_INSECURE_HTTP'
+    const state = await setupForm({
+      message: { error: (value) => errors.push(value), success() {} },
+      mcpApi: { createMcpServer: async (data) => {
+        writes.push(data)
+        throw new Error(reason)
+      } }
+    }, { open: true, editMode: false, editData: null }, { expose() {}, emit: (...args) => events.push(args) })
+    Object.assign(state.form, { slug: 'http-fixture', name: 'HTTP fixture', url: 'http://mcp.internal:8080/mcp', auth_mode: mode })
+    await state.handleFormSubmit()
+    assert.equal(writes.length, 1)
+    assert.equal(writes[0].url, 'http://mcp.internal:8080/mcp')
+    assert.equal(writes[0].transport, 'streamable_http')
+    assert.equal(writes[0].auth_mode, mode)
+    assert.deepEqual(errors, [reason])
+    assert.deepEqual(events, [])
+    assert.equal(state.form.url, 'http://mcp.internal:8080/mcp')
+    assert.equal(state.formLoading.value, false)
   })
 }

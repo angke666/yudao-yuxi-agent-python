@@ -12,9 +12,11 @@ MODEL_MODULES = (
     "yuxi.modules.agents.models.attachments",
     "yuxi.modules.agents.models.turns",
     "yuxi.modules.agents.models.runs",
-    "yuxi.modules.agents.models.sandbox",
+    "yuxi.modules.sandbox.models",
+    "yuxi.modules.agents.models.session_commands",
     "yuxi.modules.agents.models.messages",
     "yuxi.modules.agents.models.feedback",
+    "yuxi.modules.schedules.models",
     "yuxi.modules.workspace.models",
     "yuxi.modules.identity.models",
     "yuxi.modules.extensions.skills.models",
@@ -22,7 +24,6 @@ MODEL_MODULES = (
     "yuxi.modules.models.tables",
     "yuxi.modules.system.models",
     "yuxi.modules.background_jobs.models",
-    "yuxi.modules.schedules.models",
     "yuxi.modules.knowledge.models",
 )
 

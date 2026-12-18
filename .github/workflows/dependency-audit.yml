@@ -10,6 +10,8 @@ on:
       - "Makefile"
       - "backend/pyproject.toml"
       - "backend/uv.lock"
+      - "packages/agent-demo/package.json"
+      - "packages/agent-demo/package-lock.json"
       - "packages/yuxi-cli/package.json"
       - "packages/yuxi-cli/package-lock.json"
       - "frontend/package.json"
@@ -70,6 +72,8 @@ jobs:
             package-manager: pnpm
           - project: docs
             package-manager: pnpm
+          - project: packages/agent-demo
+            package-manager: npm
           - project: packages/yuxi-cli
             package-manager: npm
     steps:

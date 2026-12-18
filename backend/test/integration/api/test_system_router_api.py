@@ -12,6 +12,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
 from yuxi.infrastructure.runtime_settings import get_runtime_dir
 from yuxi.modules.system.models import ConfigOption
 from yuxi.modules.system.repositories.options import get_option
@@ -72,6 +73,8 @@ async def test_readiness_endpoint_proves_core_runtime_dependencies(test_client):
         "worker": {"status": "ok"},
         "milvus": {"status": "ok"},
     }
+    assert response.json()["degraded"] is False
+    assert response.json()["components"]["sandbox"] == {"status": "ok", "required": False}
     backlog = response.json()["signals"]["knowledge_index"]
     assert backlog["active"] >= 0 and backlog["oldest_seconds"] >= 0 and backlog["threshold_seconds"] > 0
     assert backlog["status"] in {"ok", "warning"}

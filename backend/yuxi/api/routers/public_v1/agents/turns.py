@@ -23,7 +23,6 @@ from yuxi.modules.agents.services.public_resources import event_receipt
 from yuxi.modules.agents.services.runs import get_run_snapshot
 from yuxi.modules.agents.services.turns import get_turn_snapshot, list_turn_page
 
-
 router = APIRouter(dependencies=[Depends(require_public_context)], responses=PUBLIC_ERRORS)
 
 

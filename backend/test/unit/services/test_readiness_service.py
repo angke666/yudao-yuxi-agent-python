@@ -32,6 +32,12 @@ def reset_readiness_cache(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(readiness_service, "get_redis_client", healthy_redis)
 
+    class HealthySandboxClient:
+        async def require_ready(self) -> None:
+            return None
+
+    monkeypatch.setattr(readiness_service, "SandboxClient", lambda: HealthySandboxClient())
+
 
 async def test_readiness_requires_startup_postgres_and_redis(monkeypatch: pytest.MonkeyPatch) -> None:
     async def ok() -> None:
@@ -52,7 +58,7 @@ async def test_readiness_requires_startup_postgres_and_redis(monkeypatch: pytest
             "worker": {"status": "ok"},
             "studio_bridge": {"status": "ok", "mode": "disabled"},
         },
-        "components": {},
+        "components": {"sandbox": {"status": "ok", "required": False}},
     }
 
 

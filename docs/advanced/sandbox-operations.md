@@ -1,96 +1,96 @@
 # 沙盒配置与运维
 
-本页供部署管理员准备和维护显式选择的 Cube 用户 VM（`SANDBOX_BACKEND=cube`）。默认部署使用 [Container 沙盒](container-sandbox.md)；它提供单租户轻量执行环境，不替代 Cube 的强隔离。Yuxi 固定使用 CubeSandbox v0.7.3，应用服务使用 Compose，执行节点需要专用 Linux/KVM；Yuxi 与 Cube 的 Workspace/Skills 挂载必须指向同一份文件。运行时只装配当前 `SANDBOX_BACKEND`，节点或实例故障会明确失败。
+默认部署使用 [Container 沙盒](container-sandbox.md)。CubeSandbox v0.9.0 需要专用 Linux/KVM 节点，执行节点与应用主机共享 Workspace 和 Skills 投影。只有 `sandbox-runner` 连接 Cube，管理密钥只发给 CubeAPI。
 
-## 个人 Skill 标准目录
+## 原生执行节点
 
-模板提供 `~/.agents/skills → /home/user/workspace/agents/skills`，CLI 的全局安装直接进入持久 Workspace。安装命令与发现规则见[管理 Skills](../agents/skills-management.md#安装方式)。
+在全新的 x86_64 专用 Linux 节点确认 `/dev/kvm` 可用后，在仓库根目录执行官方安装器脚本，只在执行节点安装。
 
-模板更新不修改已有 VM。在已有 VM 内以普通用户执行以下命令补建入口，无需重建环境：
+```bash
+sudo bash docker/cube/setup-node.sh
+```
+
+失败查 `/opt/yuxi-cube/install.log`，不要公开日志和凭据。
+
+把 `docker/cube/` 的模板文件复制到 `/opt/yuxi-cube/`，运行 `sudo bash /opt/yuxi-cube/build-template.sh` 注册 `yuxi-user` 模板。普通账号默认 UID/GID 1000、禁用 sudo。控制面 `/health` 不覆盖模板发布、创建实例和执行命令。
+
+### 连接应用
+
+在应用主机的 `.env` 或 `.env.prod` 里设 `SANDBOX_BACKEND=cube`、`CUBE_ENDPOINT` 和 `CUBE_API_KEY`。独立节点填 Runner 可达的私网地址，启用认证时填密钥。升级时把 `CUBE_API_URL` 改名为 `CUBE_ENDPOINT`，旧变量不再读取。
+
+| 变量 | Compose 默认值 |
+|---|---|
+| `CUBE_PROXY_NODE_IP` | 控制面主机名或 IP |
+| `CUBE_PROXY_PORT_HTTP` | `80` |
+| `CUBE_NODE_USER_DATA_DIR` | `/data/shared/yuxi/threads` |
+| `CUBE_NODE_SKILL_PROJECTION_DIR` | `/data/shared/yuxi/skill-projections` |
+| `SANDBOX_IDLE_SECONDS` | `300` |
+
+`CUBE_NODE_*` 与 API/worker 的 `/app/user-data`、`/app/skill-projections` 指向同一份文件。先把这两份存储共享到执行节点的 `/data/shared/yuxi` 下，设变量不会创建挂载。
+
+每个用户 VM 只挂自己的 Workspace 子目录（读写）和授权 Skills 投影（只读）。平台来源目录、数据库目录、`.env`、Docker socket 都不挂。控制面和数据代理只供 Runner 私网访问。VM 可访问公网，但拒绝 `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`169.254.0.0/16`、`100.64.0.0/10` 出口。
+
+Runner 启动时检查控制面、模板别名和数据代理，任一不可用则启动失败。API 照常接流量并报告沙盒降级，新命令拒绝登记，见[沙盒与文件系统机制](../mechanisms/sandbox.md#执行后端)。管理密钥不要放进[用户环境变量](configuration.md#用户-agent-环境变量)或 Skill。
+
+模板构建时自动下载并校验 [aBridge 浏览器客户端](abridge.md#托管浏览器部署条件)。客户端和 Viewer 共用专用账号下的同一个 Chromium 实例，与普通命令执行账号隔离。
+
+## 打开沙盒浏览器
+
+在个人空间「设备与运行环境」点「打开浏览器」，或从聊天侧栏选「浏览器」。首次点「连接浏览器」会启动或唤醒个人 Cube 并打开专用账号下的 Chromium，不需要创建对话或授权 aBridge。授权后 aBridge 的任务标签页显示在同一窗口，共用网站登录状态。
+
+打开或重新连接时默认仅观看。点击「操作浏览器」会重新连接并启用键盘和鼠标。点击「停止操作」会立即停止输入并重新以只读方式连接。切换时画面会短暂中断，浏览器和当前页面保持打开。手动接管不会暂停 aBridge。
+
+操作时连续 90 秒没有键鼠输入，沙盒会释放按下的键和鼠标按钮并断开观看。页面保持断开，点击「重新连接」后恢复只读观看。画面刷新、心跳和 aBridge 操作不会重置计时。仅观看时没有这项超时限制。
+
+同一浏览器只保留一个观看窗口。新窗口完成画面握手后，原窗口才会断开。关闭观看窗口不会关闭 Chromium。
+
+使用自定义反向代理时，为 `/api/user/sandbox/browser/view` 启用 WebSocket 升级，并在 `YUXI_PUBLIC_URL` 或 `YUXI_CORS_ORIGINS` 中明确配置页面来源。Runner 经 CubeProxy 访问沙盒私有端口 `6081`，无需向公网开放此端口。请配套发布前端、API、Runner 和 Cube 模板。
+
+## 升级已有部署
+
+按[停机与数据库升级步骤](deployment.md#_3-数据库与文件目录)让旧 Runner 排空命令并确认清理。旧服务名为 `sandbox-runner-cube` 时，停机后在旧版目录沿用原 Compose 配置执行 `docker compose --profile cube rm -sf sandbox-runner-cube`；新旧 Runner 不能同时接手命令。
+
+重新构建并发布模板只影响新建 VM。已有 VM 缺少 Skills CLI 时，管理员可单独更新程序。旧 VM 的浏览器来宾程序没有新的观看握手和授权命令，观看与授权都会失败，需要重建 VM 才能继续使用浏览器。
+
+### 个人 Skill 标准目录
+
+扩展页直接调用 `/usr/local/bin/skills`，用独立临时 HOME，不加载用户登录脚本和个人环境变量。模板把 `~/.agents/skills` 指向 `/home/user/workspace/agents/skills`，CLI 全局安装进入持久 Workspace，规则见[管理 Skills](../agents/skills-management.md#安装方式)。
+
+已有 VM 缺入口时以普通用户补建：
 
 ```bash
 mkdir -p /home/user/workspace/agents/skills /home/user/.agents
 ln -sT /home/user/workspace/agents/skills /home/user/.agents/skills
 ```
 
-若入口已存在，`ln` 明确失败且保留原内容；用 `readlink /home/user/.agents/skills` 核对目标。若是已有真实目录，先备份并核对其中技能与 Workspace 的同名内容，再由用户显式整理，不能强制覆盖或删除。
-
-## 原生执行节点
-
-在专用执行节点以管理员运行 `docker/cube/setup-node.sh` 安装 Cube，上传 `Dockerfile.user` 和 `build-template.sh` 到 `/opt/yuxi-cube` 后运行后者。安装脚本会将该节点的 SELinux 设为 permissive；脚本只用于专用执行节点，不能运行在 Yuxi 应用容器或用户 VM。普通账号 UID/GID 固定 1000，与 API/worker 文件身份一致，禁用 sudo。模板更新只影响新建实例；现有实例采用下文的显式重建流程，并先确认 Home 文件的保留需求。
-
-默认开发工具链为 Node 24、npm/npx、Python 3.13.15、pip、venv、uv/uvx 0.12.6 和 Git。`python`、`python3`、`pip`、`pip3` 指向模板提供的 Python 3.13；Ubuntu 的 `/usr/bin/python3` 保留供系统和内部文件操作使用。项目优先通过 `uv venv` 和 `uv pip install --python .venv/bin/python <package>` 安装依赖，其他 Python 版本由 uv 在用户 Home 中按需管理。
-
-模板预装 `curl wget jq ripgrep file zip unzip`、Noto CJK 和 Poppler PDF 工具。默认 Python 提供固定版本的 Playwright、httpx、BeautifulSoup、Pillow、openpyxl、PyMySQL；uv 新建的独立虚拟环境仍按项目声明依赖。Playwright 配套的 Chromium 和系统库在模板构建时安装，浏览器缓存位于 `/home/user/.cache/ms-playwright`，普通账号可直接通过 `python -m playwright` 或 `playwright` 使用。默认执行无头浏览器，不启动桌面、VNC 或常驻浏览器服务；包和浏览器需配套升级，实际能力由普通用户的截图、下载及 PDF 产物回读验证。
-
-Skills 页的推荐区提供“浏览器与网页自动化”分组，可按需安装 Vercel [agent-browser](https://github.com/vercel-labs/agent-browser) 或 Microsoft [playwright-cli](https://github.com/microsoft/playwright-cli) 官方 Skill。Skill 提供操作指南，所需 CLI 和浏览器依赖按上游指南安装在用户 VM；预装的 Python Playwright 不提供这两个 CLI。
-
-浏览器 profile、session 与登录状态的复用由所选 CLI 的实际配置管理，系统提示词只负责选择浏览器 Skill。agent-browser 跨浏览器重启保存状态需要显式配置持久 profile 或状态恢复，详见[上游会话文档](https://agent-browser.dev/sessions)。不同用户有各自的 VM Home；显式重建既有 VM 前需按下文确认 Home 数据保留，因为重建可能清除浏览器配置。
-
-配置 Yuxi 的 `.env` / `.env.prod`。Compose 提供端口、模板和下列共享目录的默认值，省略或留空即可使用；不同节点布局通过同名变量覆盖：
-
-```dotenv
-CUBE_API_URL=http://<private-node-address>:3000
-# 未启用控制面认证时留空
-CUBE_API_KEY=
-CUBE_PROXY_NODE_IP=<private-node-address>
-CUBE_PROXY_PORT_HTTP=80
-CUBE_TEMPLATE_ID=yuxi-user
-CUBE_NODE_USER_DATA_DIR=/data/shared/yuxi/threads
-CUBE_NODE_SKILL_PROJECTION_DIR=/data/shared/yuxi/skill-projections
-SANDBOX_IDLE_SECONDS=300
-```
-
-两个 `CUBE_NODE_*` 值都是执行节点上的目录，分别与 API/worker 的 `/app/user-data`、`/app/skill-projections` 指向同一份底层文件；容器路径不能直接当成节点路径。示例要求管理员先将这两份存储共享或绑定到执行节点的 `/data/shared/yuxi` 下，符合 CubeMaster 默认的 `/data/shared/` 挂载白名单；设置环境变量不会创建共享挂载。使用其他节点目录时，管理员在 `extra_conf.allowed_host_mount_prefixes` 中显式配置所需窄前缀。
-
-每个用户 VM 只挂载其 Workspace 子目录和授权 Skills 投影，投影只读；平台来源目录、数据库目录、`.env` 和 Docker socket 均不挂载。控制面及数据代理通过私网供 API/worker 访问，不作为公网产品接口开放。VM 默认禁止私网出口，外网包安装可用。
-
-同一用户的不同 Run 复用同一 VM，协作树成员共用 Project Workdir；运行数受当前协作树并发配置约束。模板构建脚本使用 `--cpu 1000 --memory 1024`，实例资源随实际模板决定，更新模板不会调整已有实例。节点容量需要按活跃用户与命令负载测量，执行上限与应用连接池预算见[Agent 并发容量](./agent-concurrency-capacity.md)。
-
-先按本页准备执行节点，再按[快速开始](../intro/quick-start.md)启动应用。更新应用镜像或内置定义时，按[共享内容更新](./deployment.md#共享内容更新与失败重试)停止消费者、执行 app-init 后恢复服务，使用该环境原有的 Compose 与环境文件。
-
-API/worker 启动检查控制面、模板及代理。`/api/system/ready` 仍是业务核心依赖门槛；某个用户实例的健康与占用由用户设置查看。用户环境变量在 Run 开始执行时从数据库读取一次，同次执行的命令共用快照，不继承平台进程环境；保存与验证语义见[用户 Agent 环境变量](./configuration.md#用户-agent-环境变量)。不要把管理密钥放入用户环境或 Skill。
+入口已存在时 `ln` 会失败并保留原内容，用 `readlink /home/user/.agents/skills` 核对指向。那里已是真实目录时，先备份并核对其中技能与 Workspace 的同名内容，不能强制覆盖或删除。
 
 ## 当前机器的嵌套开发节点
 
-`docker/cube/compose.yml` 与 `run-vm.sh` 仅帮助在当前机器开发验证。准备私有 `node.env`，内容包括 `CUBE_GUEST_BOOTSTRAP_PASSWORD`、`CUBE_DATA_DIR`、`CUBE_SHARED_DIR`、`CUBE_GATEWAY_IP`、`CUBE_KVM_GID`。`CUBE_GATEWAY_IP` 是发布 Cube 控制面和代理端口的宿主机 Docker bridge 地址（常见为 `docker0` 的 `172.17.0.1`，可用 `ip -4 addr show docker0` 查看）；`CUBE_KVM_GID` 是 `/dev/kvm` 的组 ID（`stat -c %g /dev/kvm`）。共享目录应为 Yuxi state 下的 `yuxi`，其中包含 `threads` 和 `skill-projections`。文件与 Home 实例不是节点 qcow2 的迁移包。
+`docker/cube/compose.yml` 与 `run-vm.sh` 只用于在当前机器开发验证。准备私有 `node.env`，含 `CUBE_GUEST_BOOTSTRAP_PASSWORD`、`CUBE_DATA_DIR`、`CUBE_SHARED_DIR`、`CUBE_GATEWAY_IP` 和 `CUBE_KVM_GID`。共享目录用 Yuxi state 下的 `yuxi`，内含 `threads` 和 `skill-projections`。
 
 ```bash
 docker compose --env-file .yuxi/cube-node/node.env -f docker/cube/compose.yml up -d --build
 ```
 
-在开发节点 Guest 内以管理员运行 `setup-node.sh --nested`，外层 virtiofs 会挂到 `/data/shared/yuxi`；Yuxi 配置对应 `/data/shared/yuxi/threads`、`/data/shared/yuxi/skill-projections`。当前 Docker gateway 暴露控制端口 13001、代理端口 18081，宿主调试分别使用 13000、18080，SSH 为本机 10022。容器仅给可信文件导出节点必要的文件身份能力，没有授予用户 VM。外层 virtiofs 设备显式使用 `queue-size=1024`，缓存策略为 `cache=never`，关闭子挂载通告；实际启动配置由 [run-vm.sh](https://github.com/xerrors/Yuxi/blob/main/docker/cube/run-vm.sh) 拥有。
-
-开发 Compose 的 API 与 worker 通过显式重启加载源码，前端保留 Vite 热更新；操作命令见[开发环境](../develop-guides/contributing.md#_2-开发环境)。
+Guest 内以管理员运行 `setup-node.sh --nested`，外层 virtiofs 挂到 `/data/shared/yuxi`。应用配置设 `CUBE_ENDPOINT=http://host.docker.internal:13001`、`CUBE_PROXY_PORT_HTTP=18081`。
 
 ## 运维与验证
 
-设置中查看环境状态、占用 Run 和待清理操作。状态和时间在一行展示；休眠时显示已休眠时长，悬停查看平台确认休眠的准确时间。旧记录或外部暂停没有可确认的时间时，显示“时间未记录”。运行空闲时显示预计休眠倒计时，使用实际配置的空闲阈值；有活动任务、操作或待清理命令时暂不休眠。倒计时到达只表示达到空闲时限，实际休眠由维护循环确认；页面每 15 秒重新查询状态，每秒更新时长，查询不会唤醒环境。
+### 页面状态与操作
 
-磁盘用量通过磁盘行的“查看”或“刷新”手动读取，显示上次查询的已用和可用空间。休眠时查询会恢复环境并重新开始空闲计时；自动状态刷新不执行磁盘查询。统计系统和主目录所在文件系统，不含共享工作区，也不表示宿主机镜像的物理分摊或独占配额。
+在个人空间「设备与运行环境」查看实例状态：未创建时点「启动沙盒」，休眠时点「唤醒 VM」，都不需要授权 aBridge，也不登记浏览器。空闲到期后 Runner 再核对操作和外部服务占用，浏览器控制会话仍有效会延后休眠，见[沙盒生命周期](../mechanisms/sandbox.md#生命周期与并发)。
 
-重建入口位于状态行右侧的“···”菜单，只有“重建环境”一个选项，点击后确认清除范围。忙碌时先使用已有 Run 取消入口，等清理确认后重建。实例失联不要手工修改数据库为成功；核对 Cube 状态、实例标识与操作标识，恢复执行节点或确认重建。重建只清除 VM，宿主 Workspace 和 Skills 必须保留。不提供保留软件的冷重启接口，服务进程重启只重连原环境。
+重建会清除 VM 里的软件和 Home，保留 Workspace 与 Skills：选「环境操作 → 重建环境」并核对清除范围后确认。要提前结束对话命令，在原对话让智能体用 [`stop_command`](../mechanisms/sandbox.md#对话后台命令) 按编号停止，取消当前轮次不会停止已提交的命令。实例失联先核对 Cube 状态、实例标识和操作标识，恢复执行节点或确认重建，不要手工改数据库状态。
 
-```bash
-docker compose logs --tail=100 api worker
-docker compose exec -T api uv run --no-sync --group test pytest test/integration/sandbox/test_cube_user_environment.py -q
-docker compose exec -T api uv run --no-sync --group test pytest test/e2e/test_cube_agent_execution_e2e.py -q
-# 可重放的并发 I/O 与命令 fuzz，JUnit properties 保存每组延迟与吞吐
-docker compose exec -T api uv run --no-sync --group test pytest test/integration/sandbox/test_cube_shared_mount_fuzz.py -q -o junit_family=legacy --junitxml=/tmp/cube-fuzz-results.xml
-# 仅在无其他用户活动的独立测试拓扑中运行两 worker 崩溃恢复测试
-CUBE_TEST_ISOLATED_TOPOLOGY=1 bash scripts/ci/test_cube_worker_recovery.sh
-```
+### Runner 不可用
 
-共享挂载持续阻塞时，核对执行节点的 `mount` 进程是否处于 D 状态，以及调用栈是否停在 FUSE 请求等待。节点进程存活和控制面健康只证明服务在线；恢复验收需执行文件和命令并回读产物。维护前停止接收新任务，核对活动 Run 和命令，保存用户环境引用、共享文件备份与字节校验，并在节点停止后备份其磁盘。恢复节点后，核对原实例标识和代次，验证 Home、Workspace、休眠和唤醒，保持已有用户 VM 的软件与配置。
+沙盒操作和实时状态查询会失败。看 `docker compose logs --tail=100 sandbox-runner`，用 `docker compose ps sandbox-runner` 确认恢复 `healthy`，再发一条写测试文件的对话命令并从工作区回读，确认执行和共享挂载正常。
 
-fuzz 使用测试用户、固定 seed、1/2/4/8 并发、4 KiB 至 1 MiB 文件和含空格、引号、中文、换行的文件名；每组包含原子替换、宿主哈希回读和原实例休眠恢复。恢复后先核对休眠前文件的字节，再写入新内容；旧文件缺失时测试必须失败。随机命令覆盖正常及非零退出，核对输出归属与持久句柄清理。报告中的吞吐是该拓扑的批量写入吞吐，延迟包含控制连接和命令收尾；这些样本用于回归与比较，不定义生产容量阈值。
+### 共享挂载阻塞与恢复
+
+共享挂载持续阻塞时，核对执行节点 `mount` 进程是否处于 D 状态、调用栈是否停在 FUSE 请求等待；进程存活和控制面健康只证明服务在线，恢复验收要执行文件和命令并回读产物。维护前停止接收新任务，核对活动 Run 和命令，保存用户环境引用、共享文件备份与字节校验；恢复后核对原实例标识和代次，验证 Home、Workspace、休眠和唤醒。
 
 ## 路径与部署边界
 
-VM 直接挂载 `/home/user/workspace` 和只读 `/home/user/skills`，模板在构建时创建这两个目录。API、worker、模板和测试使用同一组固定路径。宿主的 `/app/user-data` 与节点共享目录是存储位置，由 Workspace 管理，不能当成 VM 的路径传给模型。
-
-文件工具、HTTP 预览、下载和保存对同一持久路径读取同一用户挂载：Workspace 读取用户工作区，Skills 读取用户投影。HTTP 请求先校验当前 Thread、APP、用户和 Skill 授权；投影缺失返回不存在，不读取平台来源代替。持久文件预览不唤醒 VM；Home 或临时目录中的图片先保存到当前 Project 工作目录再展示。
-
-`grep` 在 Workspace 挂载与 VM 目录中默认最多返回 1000 条匹配，显式 `max_count` 必须为正数。只有发现超出上限的额外匹配才标记截断；恰好达到上限的完整结果保持未截断。
-
-部署使用符合当前 Schema 基线的数据与新建用户环境。已有旧挂载 VM、旧附件引用和旧 checkpoint 不会被自动转换或重建；保留资料时先备份，由部署者离线处理路径和结构后核对文件字节及引用。应用不提供双路径读取或旧对象恢复。重建会清除 VM Home 中的软件和配置，保留 Workspace 和 Skills。
+宿主的 `/app/user-data` 和节点共享目录只供部署使用，模型访问文件用[沙盒路径](../mechanisms/sandbox.md#文件边界)。旧挂载 VM、旧附件引用和旧 checkpoint 不会自动转换或重建，保留资料先备份，离线处理后核对文件字节和引用。

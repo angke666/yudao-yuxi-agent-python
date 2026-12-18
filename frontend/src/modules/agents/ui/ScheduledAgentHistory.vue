@@ -15,9 +15,16 @@ const offset = ref(0)
 const requestedOffset = ref(0)
 const loading = ref(false)
 const error = ref('')
+const kind = ref('all')
+const historyKinds = [
+  { label: '全部', value: 'all' },
+  { label: '执行', value: 'execution' },
+  { label: '检查', value: 'check' }
+]
 let requestVersion = 0
 
 const RUN_STATUS_LABELS = {
+  checking: '检查中',
   dispatching: '提交中',
   submitted: '已提交',
   queued: '排队中',
@@ -29,6 +36,8 @@ const RUN_STATUS_LABELS = {
   failed: '失败',
   rejected: '已拒绝',
   cancelled: '已取消',
+  waiting: '等待处理',
+  cancelling: '取消中',
   interrupted: '已中断'
 }
 
@@ -41,7 +50,8 @@ async function load(nextOffset = 0) {
   try {
     const result = await scheduledAgentApi.history(props.jobId, {
       limit: PAGE_SIZE,
-      offset: nextOffset
+      offset: nextOffset,
+      kind: kind.value
     })
     if (version !== requestVersion) return
     items.value = result.items
@@ -57,7 +67,7 @@ async function load(nextOffset = 0) {
 
 /** 任务切换和显式刷新从第一页重新读取持久事实。 */
 watch(
-  [() => props.jobId, () => props.revision],
+  [() => props.jobId, () => props.revision, kind],
   () => {
     items.value = []
     total.value = 0
@@ -97,10 +107,14 @@ function canOpenSession(run) {
   return Boolean(run.session_available && run.thread_id)
 }
 
+function triggerLabel(run) {
+  if (run.phase === 'check') return run.source === 'manual' ? '手动检查' : '定时检查'
+  return ({ manual: '手动运行', script: '脚本命中' })[run.trigger] || '定时运行'
+}
+
 function runRecordLabel(run) {
-  const trigger = run.trigger === 'manual' ? '手动运行' : '定时运行'
   const availability = canOpenSession(run) ? '打开对应对话' : '没有可用对话'
-  return `${trigger}，${runStatusLabel(run)}，${formatRunTime(run.scheduled_for)}，${availability}`
+  return `${triggerLabel(run)}，${runStatusLabel(run)}，${formatRunTime(run.scheduled_for)}，${availability}`
 }
 </script>
 
@@ -109,9 +123,10 @@ function runRecordLabel(run) {
     <header>
       <div>
         <h3 id="runs-heading">运行历史记录</h3>
-        <p>点击记录进入本次运行创建的对话。</p>
+        <p>点击记录进入对应对话。复用会话会包含多次运行。</p>
       </div>
       <div class="history-actions">
+        <a-segmented v-model:value="kind" :options="historyKinds" aria-label="记录类型" size="small" />
         <span>{{ total }} 条</span>
         <button type="button" :disabled="loading" aria-label="刷新运行历史" @click="load(0)">
           <RefreshCw :size="14" aria-hidden="true" />
@@ -137,9 +152,9 @@ function runRecordLabel(run) {
       >
         <span class="run-status" :class="runStatusTone(run)">{{ runStatusLabel(run) }}</span>
         <span class="run-copy">
-          <strong>{{ run.trigger === 'manual' ? '手动运行' : '定时运行' }}</strong>
+          <strong>{{ triggerLabel(run) }}</strong>
           <small v-if="run.error_message" :title="run.error_message">{{ run.error_message }}</small>
-          <small v-else>{{ canOpenSession(run) ? '查看对话和运行结果' : '尚未创建对话' }}</small>
+          <small v-else>{{ canOpenSession(run) ? '打开对应对话' : '尚未创建对话' }}</small>
         </span>
         <time :datetime="run.scheduled_for">{{ formatRunTime(run.scheduled_for) }}</time>
         <ExternalLink v-if="canOpenSession(run)" :size="15" aria-hidden="true" />

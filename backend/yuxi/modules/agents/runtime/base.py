@@ -5,24 +5,12 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.stream.transformers import CustomTransformer
 
 from yuxi.infrastructure.observability.logging import logger
 from yuxi.modules.agents.runtime.context import DEFAULT_MAX_EXECUTION_STEPS, BaseContext, resolve_agent_resource_options
-
-
-def json_safe(value: Any) -> Any:
-    """把工具事件值转换成可序列化的数据。"""
-    if value is None or isinstance(value, str | int | float | bool):
-        return value
-    if isinstance(value, dict):
-        return {str(key): json_safe(child) for key, child in value.items()}
-    if isinstance(value, list | tuple):
-        return [json_safe(child) for child in value]
-    if hasattr(value, "model_dump"):
-        return json_safe(value.model_dump())
-    return str(value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +46,7 @@ class BaseAgent(ABC):
         user_role: str | None = None,
         db=None,
         user=None,
+        agent_id: int | None = None,
     ):
         # metadata 固定在代码中，由各 Agent 的类属性提供
         metadata = self.load_metadata()
@@ -65,8 +54,12 @@ class BaseAgent(ABC):
         if include_configurable_items:
             configurable_items = self.context_schema.get_configurable_items(user_role=user_role)
             if db is not None and user is not None:
-                resource_fields = {item["kind"] for item in configurable_items.values() if item.get("supports_all")}
-                resource_options = await resolve_agent_resource_options(resource_fields, db=db, user=user)
+                resource_fields = {
+                    item["kind"]
+                    for item in configurable_items.values()
+                    if item.get("kind") in self.context_schema.get_resource_fields().values()
+                }
+                resource_options = await resolve_agent_resource_options(resource_fields, db=db, user=user, agent_id=agent_id)
                 for item in configurable_items.values():
                     if item.get("kind") in resource_options:
                         item["options"] = resource_options[item["kind"]]
@@ -90,32 +83,32 @@ class BaseAgent(ABC):
         run_name=None,
         on_prepared=None,
     ):
+        """执行首次输入或人工恢复，携带同一图的最终 checkpoint。"""
         graph = await self.get_graph(context=context)
-        logger.debug(f"stream_with_state: {context=}")
-
-        input_config = {
+        config: RunnableConfig = {
             "configurable": {"thread_id": context.thread_id, "uid": context.uid},
             "recursion_limit": _recursion_limit_from_context(context, DEFAULT_MAX_EXECUTION_STEPS),
         }
 
         if callbacks:
-            input_config["callbacks"] = list(callbacks)
+            config["callbacks"] = list(callbacks)
         if metadata:
             graph_metadata = dict(metadata)
             # LangGraph 的 run_id 用于图流重连，业务身份不能占用该保留字段。
             if "run_id" in graph_metadata:
                 graph_metadata["yuxi_run_id"] = graph_metadata.pop("run_id")
-            input_config["metadata"] = graph_metadata
+            config["metadata"] = graph_metadata
         if tags:
-            input_config["tags"] = list(tags)
+            config["tags"] = list(tags)
         if run_name:
-            input_config["run_name"] = run_name
+            config["run_name"] = run_name
 
         context.steer_before_model = False
+        logger.debug(f"stream_with_state: {context=}")
         async with await graph.astream_events(
             graph_input,
             context=context,
-            config=input_config,
+            config=config,
             version="v3",
             transformers=[CustomTransformer],
         ) as run:
@@ -131,7 +124,7 @@ class BaseAgent(ABC):
                     event = {**event, "method": "tools", "params": {**params, "data": payload["data"]}}
                 yield event
 
-        yield GraphExecutionResult(checkpoint=await graph.aget_state(input_config), steer_before_model=context.steer_before_model)
+        yield GraphExecutionResult(checkpoint=await graph.aget_state(config), steer_before_model=context.steer_before_model)
 
     async def stream_messages_with_state(self, messages: list[str], *, context: BaseContext, **kwargs):
         graph_input = {"messages": messages}
@@ -145,7 +138,7 @@ class BaseAgent(ABC):
                 yield event
 
     @abstractmethod
-    async def get_graph(self, **kwargs) -> CompiledStateGraph:
+    async def get_graph(self, *, context: BaseContext, checkpoint_only: bool = False) -> CompiledStateGraph:
         """
         获取并编译对话图实例。
         必须确保在编译时设置 checkpointer，否则将无法获取历史记录。

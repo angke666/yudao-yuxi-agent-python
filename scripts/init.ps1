@@ -241,15 +241,22 @@ if ([string]::IsNullOrWhiteSpace($sandboxBackend)) {
 if ($sandboxBackend -notin @("container", "cube")) {
     throw "SANDBOX_BACKEND must be cube or container."
 }
-if ($sandboxBackend -eq "container") {
-    $runnerToken = Get-EnvValue "SANDBOX_RUNNER_TOKEN"
-    if ([string]::IsNullOrEmpty($runnerToken)) {
-        Set-EnvValue "SANDBOX_RUNNER_TOKEN" (New-RandomHex 32)
-    } elseif (-not (Test-SecuritySecretValue $runnerToken)) {
-        throw "SANDBOX_RUNNER_TOKEN must be at least 32 characters without surrounding whitespace or quotes."
-    }
-    Remove-Variable runnerToken
+if (-not (Test-EnvValue "YUXI_ENCRYPTION_KEY")) {
+    $key = [byte[]]::new(32)
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($key) } finally { $rng.Dispose() }
+    Set-EnvValue "YUXI_ENCRYPTION_KEY" ([Convert]::ToBase64String($key).Replace('+', '-').Replace('/', '_'))
 }
+if (-not (Test-EnvValue "SANDBOX_POSTGRES_URL") -and -not (Test-EnvValue "SANDBOX_POSTGRES_PASSWORD")) {
+    Set-EnvValue "SANDBOX_POSTGRES_PASSWORD" (New-RandomHex 32)
+}
+$runnerToken = Get-EnvValue "SANDBOX_RUNNER_TOKEN"
+if ([string]::IsNullOrEmpty($runnerToken)) {
+    Set-EnvValue "SANDBOX_RUNNER_TOKEN" (New-RandomHex 32)
+} elseif (-not (Test-SecuritySecretValue $runnerToken)) {
+    throw "SANDBOX_RUNNER_TOKEN must be at least 32 characters without surrounding whitespace or quotes."
+}
+Remove-Variable runnerToken
 
 Write-Host ""
 Write-Host "Configure Search and Fetch after login in Settings -> 网络搜索." -ForegroundColor Blue
@@ -292,21 +299,8 @@ foreach ($image in $images) {
     }
 }
 
-# MinIO 官方镜像已全面下架，改为从仓库内 Dockerfile 构建
-Write-Host "🔄 Building minio and storage-init images..." -ForegroundColor Yellow
-docker compose build minio storage-init
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "❌ Failed to build minio or storage-init image" -ForegroundColor Red
-    exit 1
-}
-
-
 Write-Host ""
 Write-Host "🎉 Initialization complete!" -ForegroundColor Green
 Write-Host "==========================" -ForegroundColor Green
-if ($sandboxBackend -eq "container") {
-    Write-Host "You can now run: docker compose --profile container up -d --build" -ForegroundColor Cyan
-} else {
-    Write-Host "You can now run: docker compose up -d --build" -ForegroundColor Cyan
-}
+Write-Host "You can now run: docker compose up -d" -ForegroundColor Cyan
 Write-Host "Backend code changes require an explicit service restart; frontend hot-reload remains enabled." -ForegroundColor Cyan

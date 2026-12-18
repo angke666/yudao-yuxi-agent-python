@@ -15,7 +15,7 @@ from yuxi.modules.agents.services.thread_access import require_thread
 from yuxi.modules.agents.tool_results import normalize_tool_result
 from yuxi.modules.models.utils import parse_assistant_message_body
 from yuxi.shared.datetime import format_utc_datetime
-from yuxi.shared.errors import StateConflictError, PermissionDeniedError, ResourceNotFoundError
+from yuxi.shared.errors import PermissionDeniedError, ResourceNotFoundError, StateConflictError
 
 MESSAGE_AUDIT_LIMIT = 500
 AGENT_RUN_TRACE_LIMIT = 500

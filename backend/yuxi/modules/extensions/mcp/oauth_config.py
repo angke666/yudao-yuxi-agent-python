@@ -12,7 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from yuxi.infrastructure.crypto import get_encryption_cipher
 from yuxi.infrastructure.runtime_settings import get_public_url
-from yuxi.shared.errors import StateConflictError
+from yuxi.modules.extensions.mcp.transport_security import validate_mcp_url
+from yuxi.shared.errors import InvalidOperationError, StateConflictError
 
 STATIC_AUTH_MODES = {"bearer", "api_key"}
 PERSONAL_AUTH_MODES = STATIC_AUTH_MODES | {"oauth"}
@@ -31,7 +32,10 @@ class MCPOAuthConfig(BaseModel):
     @model_validator(mode="after")
     def validate_registration(self):
         """静态注册必须提供客户端标识。"""
-        validate_url(self.issuer_url)
+        try:
+            validate_mcp_url(self.issuer_url)
+        except InvalidOperationError as exc:
+            raise InvalidOperationError(f"OAuth Issuer 地址校验失败：{exc.message}", code=exc.code) from exc
         if urlsplit(self.issuer_url).query:
             raise ValueError("OAuth issuer 不得包含查询参数")
         if self.registration == "static" and not self.client_id:
@@ -68,8 +72,7 @@ def configure_mcp_auth(server, auth_mode: str, oauth_config: dict | None, api_ke
         api_key_header = None
     server.auth_mode = auth_mode
     server.api_key_header = api_key_header
-    if auth_mode in PERSONAL_AUTH_MODES:
-        validate_url(server.url)
+    validate_mcp_url(server.url, require_https=auth_mode not in {"none", "headers"} or bool(server.headers))
     reserved_headers = {"authorization"}
     if api_key_header:
         reserved_headers.add(api_key_header.lower())
@@ -90,25 +93,11 @@ def configure_mcp_auth(server, auth_mode: str, oauth_config: dict | None, api_ke
 
 
 def validate_url(value: str, *, origins: set[str] | None = None) -> str:
-    """只允许 HTTPS 与部署明确允许的实验 HTTP 来源。"""
-    parsed = urlsplit(value)
-    # urlsplit 延迟校验端口，出站前在同一配置边界拒绝非法值。
-    _ = parsed.port
-    origin = f"{parsed.scheme}://{parsed.netloc}"
-    lab_origins = set(os.getenv("MCP_OAUTH_LAB_HTTP_ORIGINS", "").split(","))
-    production = os.getenv("YUXI_ENV", "").lower() in {"prod", "production"}
-    if (
-        not parsed.hostname
-        or parsed.username
-        or parsed.password
-        or parsed.fragment
-        or any(c.isspace() for c in value)
-        or parsed.scheme not in {"http", "https"}
-        or (parsed.scheme == "http" and (production or origin not in lab_origins))
-        or (origins is not None and origin not in origins)
-    ):
-        raise ValueError("OAuth 地址必须为可信来源的 HTTPS 地址；实验 HTTP 需要部署显式允许")
-    return value
+    """OAuth 协议适配复用传输策略，保留 ValueError 契约。"""
+    try:
+        return validate_mcp_url(value, origins=origins)
+    except InvalidOperationError as exc:
+        raise ValueError(exc.message) from exc
 
 
 def origin(value: str) -> str:
@@ -119,9 +108,13 @@ def origin(value: str) -> str:
 
 def redirect_uri() -> str:
     """公开站点地址由部署固定，回调路径由代码固定。"""
-    value = os.getenv("YUXI_STUDIO_OAUTH_CALLBACK_URL") or get_public_url() + "/api/system/mcp-servers/oauth/callback"
-    validate_url(value)
-    return value
+    value = os.getenv("YUXI_STUDIO_OAUTH_CALLBACK_URL")
+    if not value:
+        try:
+            value = get_public_url() + "/api/system/mcp-servers/oauth/callback"
+        except ValueError as exc:
+            raise InvalidOperationError("OAuth 回调要求有效的公开站点来源，请检查 YUXI_PUBLIC_URL。", code="mcp_invalid_url") from exc
+    return validate_mcp_url(value, oauth_callback=True)
 
 
 def cipher() -> Fernet:
@@ -129,7 +122,7 @@ def cipher() -> Fernet:
     try:
         return get_encryption_cipher()
     except ValueError as exc:
-        raise StateConflictError("MCP 个人凭证未配置加密密钥，请联系超级管理员", code="mcp_oauth_unconfigured") from exc
+        raise StateConflictError("连接器个人凭证未配置加密密钥，请联系超级管理员", code="mcp_oauth_unconfigured") from exc
 
 
 def encrypt(value: dict) -> str:
@@ -142,7 +135,7 @@ def decrypt(value: str) -> dict:
     try:
         return json.loads(cipher().decrypt(value.encode()))
     except (InvalidToken, ValueError) as exc:
-        raise StateConflictError("MCP 授权凭据无法读取，请重新连接", code="mcp_reconnect_required") from exc
+        raise StateConflictError("连接器授权凭据无法读取，请重新连接", code="mcp_reconnect_required") from exc
 
 
 def config_revision(server) -> str:

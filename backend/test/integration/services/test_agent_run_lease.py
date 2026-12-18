@@ -12,11 +12,13 @@ import pytest
 from agent_run_test_helpers import cleanup_agent_run_threads, create_agent_run
 from langchain_core.messages import ToolMessage
 from langgraph.types import Command
+from sqlalchemy import text
 
-import yuxi.modules.agents.services.run_lifecycle as lifecycle
 import yuxi.modules.agents.services.leases as lease_worker
+import yuxi.modules.agents.services.run_lifecycle as lifecycle
 import yuxi.modules.agents.services.runner as run_worker
 from yuxi.infrastructure.postgres.manager import pg_manager
+from yuxi.modules.agents.models.cooperation import CooperationRuntime
 from yuxi.modules.agents.models.messages import Message
 from yuxi.modules.agents.models.runs import AgentRun
 from yuxi.modules.agents.models.sessions import Session
@@ -26,6 +28,7 @@ from yuxi.modules.agents.repositories.runs import AgentRunRepository
 from yuxi.modules.agents.repositories.tool_audit import ToolMessageAuditRepository
 from yuxi.modules.agents.services.message_recorder import RunMessageRecorder
 from yuxi.modules.agents.services.openai_events import OpenAIEventAdapter
+from yuxi.modules.sandbox.locks import user_environment_lock_key
 from yuxi.shared.datetime import utc_now
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.self_managed_resources]
@@ -82,6 +85,29 @@ async def test_owner_heartbeat_and_terminal_are_lease_fenced(postgres_sessions):
         await cleanup_agent_run_threads(sessions, [thread_id])
 
 
+async def test_claim_run_during_user_sandbox_maintenance(postgres_sessions):
+    """Cube 持有用户环境锁时，普通 Run 仍可取得并提交执行租约。"""
+    sessions = postgres_sessions
+    run_id, thread_id, _ = await _create_run(sessions)
+    try:
+        async with sessions.begin() as maintenance:
+            pending = await maintenance.get(AgentRun, run_id)
+            await maintenance.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": user_environment_lock_key(pending.uid)},
+            )
+            async with sessions.begin() as worker:
+                _, acquired = await AgentRunRepository(worker).mark_running(run_id, worker_id="chat-owner", lease_seconds=60)
+                assert acquired
+            async with sessions() as db:
+                run = await db.get(AgentRun, run_id)
+                assert (run.status, run.worker_id) == ("running", "chat-owner")
+                assert run.lease_expires_at is not None
+                assert await db.get(CooperationRuntime, run.runtime_scope_id) is None
+    finally:
+        await cleanup_agent_run_threads(sessions, [thread_id])
+
+
 async def test_cancel_requested_run_cannot_be_completed_by_owner(postgres_sessions):
     """取消请求一旦持久化，后到的完成提交不能抢赢。"""
     sessions = postgres_sessions
@@ -128,7 +154,6 @@ async def test_expired_lease_reconciliation_is_single_winner_and_closes_audit(po
             await db.commit()
         expired_at = now + timedelta(seconds=61)
         monkeypatch.setattr(run_worker.pg_manager, "get_async_session_context", lambda: _session_context(sessions))
-        monkeypatch.setattr(lease_worker, "reconcile_pending_runtime_cleanups", AsyncMock(return_value=[]))
         outcomes = await asyncio.gather(
             lease_worker.reconcile_expired_run_leases(now=expired_at),
             lease_worker.reconcile_expired_run_leases(now=expired_at),
@@ -463,8 +488,7 @@ async def test_root_failure_preserves_independent_child_turn(postgres_sessions, 
                 agent_id="worker",
                 tree_root_thread_id=parent_thread_id,
                 parent_thread_id=parent_thread_id,
-                cooperation_name="worker",
-                cooperation_path="/root/worker",
+                title="worker",
                 status="active",
             )
             db.add(child_thread)
@@ -507,7 +531,10 @@ async def test_root_failure_preserves_independent_child_turn(postgres_sessions, 
             await db.commit()
 
         monkeypatch.setattr(run_worker.pg_manager, "get_async_session_context", lambda: _session_context(sessions))
-        transition = await run_worker.mark_run_terminal(parent_id, "failed", error_type="parent_failed", worker_id="parent-owner")
+        adapter = run_worker.OpenAIEventAdapter(
+            run_id=parent_id, thread_id=parent_thread_id, turn_id=parent.turn_id, worker_id="parent-owner"
+        )
+        transition = await run_worker.mark_run_terminal(adapter, "failed", error_type="parent_failed")
         assert transition.changed is True
         async with sessions() as db:
             parent = await db.get(AgentRun, parent_id)
@@ -548,66 +575,3 @@ async def test_cancelling_recovery_isolates_bad_checkpoint(postgres_sessions, mo
             assert (await db.get(AgentTurn, good.turn_id)).status == "cancelled"
     finally:
         await cleanup_agent_run_threads(sessions, [bad_thread, good_thread])
-
-
-async def test_cancelled_cleanup_holds_run_lock_until_external_command_finishes(postgres_sessions, monkeypatch, tmp_path):
-    """取消清理协程不能提前释放 Run 锁，也不能误清已领取的新 attempt。"""
-    import threading
-
-    from sqlalchemy import text
-    from sqlalchemy.exc import DBAPIError
-
-    sessions = postgres_sessions
-    run_id, thread_id, _ = await _create_run(sessions)
-    started, finish = threading.Event(), threading.Event()
-    command = tmp_path / "command"
-    command.write_text("old attempt")
-
-    def cancel_commands(*_):
-        """模拟仍在运行的外部清理，以文件作为命令存活证据。"""
-        started.set()
-        if not finish.wait(10):
-            raise TimeoutError("test cleanup was not released")
-        command.unlink(missing_ok=True)
-
-    task = None
-    try:
-        async with sessions() as db:
-            stale = await db.get(AgentRun, run_id)
-            stale.runtime_cleanup_pending = True
-            await db.commit()
-        monkeypatch.setattr(lease_worker.pg_manager, "get_async_session_context", lambda: _session_context(sessions))
-        monkeypatch.setattr(
-            lifecycle, "get_sandbox_provider", lambda: type("Provider", (), {"cleanup_run": staticmethod(cancel_commands)})()
-        )
-        task = asyncio.create_task(lease_worker.complete_run_runtime_cleanup(stale))
-        assert await asyncio.to_thread(started.wait, 5)
-        task.cancel()
-        await asyncio.sleep(0)
-        async with sessions() as db:
-            with pytest.raises(DBAPIError) as error:
-                await db.execute(text("SELECT id FROM agent_runs WHERE id=:id FOR NO KEY UPDATE NOWAIT"), {"id": run_id})
-            assert error.value.orig.sqlstate == "55P03"
-        assert command.read_text() == "old attempt"
-        finish.set()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        async with sessions() as db:
-            assert (await db.get(AgentRun, run_id)).runtime_cleanup_pending is True
-        assert await lease_worker.complete_run_runtime_cleanup(stale)
-        async with sessions() as db:
-            run, acquired = await AgentRunRepository(db).mark_running(run_id, worker_id="new-attempt", lease_seconds=60)
-            assert acquired
-            await db.commit()
-        command.write_text("new attempt")
-        assert await lease_worker.complete_run_runtime_cleanup(stale)
-        assert command.read_text() == "new attempt"
-        async with sessions() as db:
-            current = await db.get(AgentRun, run_id)
-            assert current.status == "running" and current.worker_id == "new-attempt"
-            assert current.runtime_cleanup_pending is False
-    finally:
-        finish.set()
-        if task is not None and not task.done():
-            await asyncio.gather(task, return_exceptions=True)
-        await cleanup_agent_run_threads(sessions, [thread_id])

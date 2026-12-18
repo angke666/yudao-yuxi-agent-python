@@ -14,11 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuxi import get_version
 from yuxi.api.dependencies.auth import get_db, get_required_user, get_superadmin_user
-from yuxi.api.routers.agents.feedback import FeedbackPage
+from yuxi.api.routers.agents.feedback import FeedbackAgentOptions, FeedbackPage
 from yuxi.bootstrap.capabilities import knowledge_enabled
+from yuxi.bootstrap.options import get_option_definitions
 from yuxi.infrastructure.observability.logging import LOG_FILE, logger
 from yuxi.modules.agents.scope import ActorScope
-from yuxi.modules.agents.services.feedback import list_feedback
+from yuxi.modules.agents.services.feedback import list_feedback, list_feedback_agent_options
 from yuxi.modules.identity.models import User
 from yuxi.modules.system.options import system_options
 from yuxi.modules.system.readiness import get_readiness
@@ -107,6 +108,22 @@ async def get_agent_feedback(
         rating=rating,
         after=after,
         limit=limit,
+    )
+
+
+@system.get("/agent-feedback/agents", response_model=FeedbackAgentOptions)
+async def get_agent_feedback_agents(
+    request: Request,
+    user: User = Depends(get_superadmin_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """筛选选项只包含反馈记录里出现过的智能体，含已删除智能体。"""
+    if getattr(request.state, "api_key", None) is not None:
+        raise HTTPException(status_code=403, detail="API Key 无权查询集中反馈")
+    return await list_feedback_agent_options(
+        db=db,
+        scope=ActorScope(uid=user.uid, app_id=None, is_superadmin=True),
+        platform=True,
     )
 
 
@@ -257,7 +274,9 @@ async def get_config_options(
     from yuxi.modules.system.repositories.options import list_options
     from yuxi.modules.system.services.options import serialize_option
 
-    return {"options": [serialize_option(record) for record in await list_options(db)]}
+    # 旧部署残留的配置记录不能重新发布成可编辑表单。
+    definitions = get_option_definitions()
+    return {"options": [serialize_option(record) for record in await list_options(db) if record.key in definitions]}
 
 
 @system.put("/config/options/{key}")
@@ -271,7 +290,7 @@ async def put_config_option(
 
     from yuxi.modules.system.services.options import serialize_option
 
-    if key == system_options.key:
+    if key == system_options.key or key not in get_option_definitions():
         raise HTTPException(status_code=404, detail=f"配置项不存在: {key}")
     try:
         record = await save_configuration(db, key, payload.value, current_user.username)

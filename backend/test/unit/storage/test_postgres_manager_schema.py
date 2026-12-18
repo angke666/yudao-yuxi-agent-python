@@ -4,9 +4,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from yuxi.infrastructure.postgres.models import load_models
-from yuxi.infrastructure.postgres.base import BusinessBase, KnowledgeBase
 from yuxi.infrastructure.postgres import schema as schema_versions
+from yuxi.infrastructure.postgres.base import BusinessBase, KnowledgeBase
+from yuxi.infrastructure.postgres.models import load_models
 from yuxi.modules.agents.models.runs import AgentRun
 
 
@@ -57,6 +57,7 @@ async def test_runtime_rejects_missing_or_incompatible_schema_versions(monkeypat
         await schema_versions.require_current_schema(manager)
 
     versions.return_value["yudao"] = schema_versions.YUDAO_SCHEMA_VERSION
+    monkeypatch.setattr(schema_versions, "require_workspace_schema", AsyncMock())
     await schema_versions.require_current_schema(manager)
 
 

@@ -1,18 +1,17 @@
 <script setup>
-import { ref, onMounted, onUnmounted, computed, provide, watch } from 'vue'
-import { useMediaQuery } from '@vueuse/core'
+import { ref, onMounted, onUnmounted, computed, nextTick, provide, watch } from 'vue'
+import { useElementSize, useMediaQuery } from '@vueuse/core'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import {
-  BarChart3,
   ClipboardList,
   LibraryBig,
-  Box,
   HardDrive,
   PanelLeft,
   PanelLeftOpen,
   MessageCircle,
-  SquarePen,
+  MessageCirclePlus,
   Search,
+  UserRoundCog,
 } from '@lucide/vue'
 
 import { healthApi } from '@/apis/system_api'
@@ -30,6 +29,7 @@ import UserInfoComponent from '@/modules/settings/ui/UserInfoComponent.vue'
 import BackgroundJobsDrawer from '@/modules/background-jobs/ui/BackgroundJobsDrawer.vue'
 import SettingsModal from '@/modules/settings/ui/SettingsModal.vue'
 import SessionNavigation from '@/modules/session/ui/SessionNavigation.vue'
+import AgentNavIcon from './AgentNavIcon.vue'
 import { createSessionRouteCache } from './sessionRouteCache'
 
 const configStore = useConfigStore()
@@ -42,7 +42,6 @@ const projectsStore = useProjectsStore()
 const jobsStore = useBackgroundJobsStore()
 const userStore = useUserStore()
 const { activeCount: activeCountRef, isDrawerOpen } = storeToRefs(jobsStore)
-const { threadCreationInFlight } = storeToRefs(chatThreadsStore)
 
 // Add state for settings modal
 const showSettingsModal = ref(false)
@@ -51,19 +50,35 @@ const settingsInitialTab = ref('')
 const route = useRoute()
 const router = useRouter()
 const isAgentView = computed(() => ['AgentComp', 'AgentCompWithThreadId'].includes(route.name))
-const { sidebarCollapsed, lastThreadId, sessionsPinned, sessionPeekOpen } = storeToRefs(chatUIStore)
+const { sidebarCollapsed: sidebarPreference, lastThreadId, sessionsAutoPin, sessionPeekOpen } =
+  storeToRefs(chatUIStore)
 const normalNavigationRef = ref(null)
-const sessionsVisible = computed(
-  () => !sidebarCollapsed.value || (isAgentView.value && (sessionsPinned.value || sessionPeekOpen.value))
-)
+const expandSidebarButton = ref(null)
+const collapseSidebarButton = ref(null)
+const sessionArea = ref(null)
+// 测量包含侧栏预留空间的宽度，固定后不会反向触发收起。
+const { width: sessionAreaWidth } = useElementSize(sessionArea, undefined, { box: 'border-box' })
 const compactViewport = useMediaQuery('(max-width: 767px)')
-watch(
-  compactViewport,
-  (compact) => {
-    if (compact) sidebarCollapsed.value = true
-  },
-  { immediate: true }
+const compactSidebarExpanded = ref(false)
+const sidebarCollapsed = computed(() =>
+  compactViewport.value ? !compactSidebarExpanded.value : sidebarPreference.value
 )
+const canPinSessions = computed(() => sessionAreaWidth.value >= 780)
+const sessionsDocked = computed(
+  () => sidebarCollapsed.value && isAgentView.value && canPinSessions.value && sessionsAutoPin.value
+)
+const sessionsVisible = computed(
+  () => !sidebarCollapsed.value || (isAgentView.value && (sessionsDocked.value || sessionPeekOpen.value))
+)
+
+watch(compactViewport, () => {
+  compactSidebarExpanded.value = false
+})
+watch(sidebarCollapsed, () => {
+  sessionPeekOpen.value = false
+  // 主栏尺寸已更新，首帧就按新宽度决定是否固定对话列表。
+  if (sessionArea.value) sessionAreaWidth.value = sessionArea.value.getBoundingClientRect().width
+}, { flush: 'post' })
 
 // Provide settings modal methods to child components
 const openSettingsModal = (tab) => {
@@ -97,14 +112,35 @@ const handleGlobalKeydown = (e) => {
   }
 }
 
+let discoveryRequest = null
+const knowledgeEnabled = ref(null)
+provide('knowledgeEnabled', knowledgeEnabled)
+
+/** 页面可见时重试未完成的能力发现，共用在途请求。 */
+async function discoverDeployment() {
+  if (knowledgeEnabled.value !== null || discoveryRequest) return
+  const request = healthApi.getDiscovery()
+  discoveryRequest = request
+  try {
+    const data = await request
+    if (discoveryRequest !== request) return
+    knowledgeEnabled.value = data?.capabilities?.features?.knowledge === true
+    if (knowledgeEnabled.value) void getRemoteKnowledgeBase()
+  } catch (error) {
+    if (discoveryRequest === request) console.warn('加载系统能力失败，将在页面可见时重试:', error)
+  } finally {
+    if (discoveryRequest === request) discoveryRequest = null
+  }
+}
+
+function handleDiscoveryVisibility() {
+  if (document.visibilityState === 'visible') void discoverDeployment()
+}
+
 onMounted(() => {
   window.addEventListener('keydown', handleGlobalKeydown)
-  // 可选能力未明确开启或发现失败时，跳过知识库请求；普通导航独立加载。
-  void healthApi.getDiscovery().then((data) => {
-    if (data?.capabilities?.features?.knowledge === true) void getRemoteKnowledgeBase()
-  }).catch((error) => {
-    console.warn('加载系统能力失败，跳过知识库列表:', error)
-  })
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', handleDiscoveryVisibility)
+  void discoverDeployment()
   // 各 Store 自行处理错误，导航不等待无依赖的品牌或配置请求。
   void infoStore.loadInfoConfig()
   void initAgentNavigation()
@@ -123,17 +159,15 @@ let threadStatusSyncTimer = null
 const startThreadStatusSync = () => {
   if (threadStatusSyncTimer) return
   threadStatusSyncTimer = setInterval(() => {
-    if (
-      !sessionsVisible.value ||
-      (typeof document !== 'undefined' && document.visibilityState !== 'visible')
-    ) {
-      return
-    }
-    void chatThreadsStore.syncThreadStatuses()
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+    void discoverDeployment()
+    if (sessionsVisible.value) void chatThreadsStore.syncThreadStatuses()
   }, THREAD_STATUS_SYNC_INTERVAL_MS)
 }
 
 onUnmounted(() => {
+  discoveryRequest = null
+  if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', handleDiscoveryVisibility)
   window.removeEventListener('keydown', handleGlobalKeydown)
   if (threadStatusSyncTimer) {
     clearInterval(threadStatusSyncTimer)
@@ -148,24 +182,40 @@ const activeJobCount = computed(() => activeCountRef.value || 0)
 const productName = computed(() => infoStore.branding.name || 'Yuxi')
 
 // 下面是导航菜单部分，添加智能体项
-const mainList = computed(() => {
-  const items = [
-    {
-      name: '对话',
-      path: lastThreadId.value
-        ? router.resolve({ name: 'AgentCompWithThreadId', params: { thread_id: lastThreadId.value } }).path
-        : '/agent',
+/** 展开时主导航直接新建对话，收起时仍回到最近会话。 */
+const primaryNavItem = computed(() => {
+  if (!sidebarCollapsed.value) {
+    return {
+      name: '新对话',
+      path: router.resolve({ name: 'AgentComp' }).path,
       activePaths: ['/agent'],
-      icon: MessageCircle,
-      activeIcon: MessageCircle
+      // 只有停在新建页才算激活，router-link 的包含匹配会把会话路由也算进来。
+      exactActive: true,
+      linkActiveClass: '',
+      icon: MessageCirclePlus,
+      activeIcon: MessageCirclePlus
     }
-  ]
+  }
+  return {
+    name: '对话',
+    path: lastThreadId.value
+      ? router.resolve({ name: 'AgentCompWithThreadId', params: { thread_id: lastThreadId.value } }).path
+      : '/agent',
+    activePaths: ['/agent'],
+    linkActiveClass: 'active',
+    icon: MessageCircle,
+    activeIcon: MessageCircle
+  }
+})
+
+const secondaryNavItems = computed(() => {
+  const items = []
 
   items.push({
-    name: '智能体',
+    name: '助理',
     path: '/agent-manage',
-    icon: Box,
-    activeIcon: Box
+    icon: AgentNavIcon,
+    activeIcon: AgentNavIcon
   })
 
   items.push({
@@ -176,27 +226,29 @@ const mainList = computed(() => {
   })
 
   items.push({
-    name: userStore.isAdmin ? '知识库 · 技能' : '技能',
-    path: '/extensions',
+    name: userStore.isAdmin && knowledgeEnabled.value ? '知识库 · 技能' : '技能',
+    // 扩展页默认落在专家智能体，侧栏入口要显式指向自己名字对应的标签。
+    path:
+      userStore.isAdmin && knowledgeEnabled.value
+        ? '/extensions?tab=knowledge'
+        : '/extensions?tab=skills',
     activePaths: ['/extensions'],
     icon: LibraryBig,
     activeIcon: LibraryBig
   })
 
-  if (userStore.isSuperAdmin) {
+  if (userStore.isAdmin) {
     items.push({
-      name: '数据总览',
-      path: '/dashboard',
-      icon: BarChart3,
-      activeIcon: BarChart3
+      name: '系统管理',
+      path: '/system-manage',
+      icon: UserRoundCog,
+      activeIcon: UserRoundCog
     })
   }
 
+
   return items
 })
-
-const primaryNavItem = computed(() => mainList.value[0] || null)
-const secondaryNavItems = computed(() => mainList.value.slice(1))
 
 const isNavItemActive = (item) => {
   const activePaths = item.activePaths || [item.path]
@@ -206,10 +258,17 @@ const isNavItemActive = (item) => {
   return activePaths.some((path) => route.path === path || route.path.startsWith(`${path}/`))
 }
 
-const setSidebarCollapsed = (collapsed) => {
-  sidebarCollapsed.value = collapsed
-  sessionsPinned.value = false
-  sessionPeekOpen.value = false
+/** 主导航切换后，把键盘焦点交给新布局里的侧栏按钮。 */
+const setSidebarCollapsed = async (collapsed) => {
+  const previousToggle = collapsed ? collapseSidebarButton : expandSidebarButton
+  const nextToggle = collapsed ? expandSidebarButton : collapseSidebarButton
+  const focusedToggle = document.activeElement === previousToggle.value
+  if (compactViewport.value) compactSidebarExpanded.value = !collapsed
+  else sidebarPreference.value = collapsed
+  if (focusedToggle) {
+    await nextTick()
+    nextToggle.value?.focus()
+  }
 }
 
 const toggleSidebar = () => {
@@ -237,9 +296,8 @@ watch(
   () => [route.path, route.params.thread_id],
   () => {
     if (!isAgentView.value) return
-    if (threadCreationInFlight.value) return
     const threadId = typeof route.params.thread_id === 'string' ? route.params.thread_id : null
-    chatThreadsStore.setCurrentThreadId(threadId)
+    lastThreadId.value = threadId
   },
   { immediate: true }
 )
@@ -254,7 +312,7 @@ provide('settingsModal', {
 <template>
   <div
     class="app-layout"
-    :class="{ 'sidebar-collapsed': sidebarCollapsed }"
+    :class="{ 'sidebar-collapsed': sidebarCollapsed, 'agent-layout': isAgentView }"
   >
     <div class="header">
       <div class="sidebar-brand" @click.stop>
@@ -264,6 +322,7 @@ provide('settingsModal', {
         </router-link>
         <button
           v-else
+          ref="expandSidebarButton"
           type="button"
           class="brand-link brand-expand-button"
           aria-label="展开侧边栏"
@@ -283,6 +342,7 @@ provide('settingsModal', {
             <Search size="17" />
           </button>
           <button
+            ref="collapseSidebarButton"
             type="button"
             class="sidebar-header-action"
             aria-label="折叠侧边栏"
@@ -293,40 +353,27 @@ provide('settingsModal', {
         </div>
       </div>
       <div class="nav">
-        <div v-if="primaryNavItem" class="primary-nav-row">
-          <RouterLink
-            :to="primaryNavItem.path"
-            class="nav-item"
-            :class="{ active: isNavItemActive(primaryNavItem) }"
-            :aria-label="primaryNavItem.name"
-            :active-class="primaryNavItem.action ? '' : 'active'"
-            @click.stop
-          >
-            <a-tooltip placement="right" :open="sidebarCollapsed ? undefined : false">
-              <template #title>{{ primaryNavItem.name }}</template>
-              <component
-                class="icon"
-                :is="
-                  isNavItemActive(primaryNavItem) ? primaryNavItem.activeIcon : primaryNavItem.icon
-                "
-                size="18"
-                aria-hidden="true"
-              />
-            </a-tooltip>
-            <span class="nav-text">{{ primaryNavItem.name }}</span>
-          </RouterLink>
-          <RouterLink
-            v-if="!sidebarCollapsed"
-            :to="{ name: 'AgentComp' }"
-            class="primary-new-chat"
-            active-class=""
-            aria-label="新建对话"
-            title="新建对话"
-          >
-            <SquarePen :size="16" aria-hidden="true" />
-          </RouterLink>
-        </div>
-
+        <RouterLink
+          :to="primaryNavItem.path"
+          class="nav-item"
+          :class="{ active: isNavItemActive(primaryNavItem) }"
+          :aria-label="primaryNavItem.name"
+          :active-class="primaryNavItem.linkActiveClass"
+          @click.stop
+        >
+          <a-tooltip placement="right" :open="sidebarCollapsed ? undefined : false">
+            <template #title>{{ primaryNavItem.name }}</template>
+            <component
+              class="icon"
+              :is="
+                isNavItemActive(primaryNavItem) ? primaryNavItem.activeIcon : primaryNavItem.icon
+              "
+              size="18"
+              aria-hidden="true"
+            />
+          </a-tooltip>
+          <span class="nav-text">{{ primaryNavItem.name }}</span>
+        </RouterLink>
         <RouterLink
           v-for="(item, index) in secondaryNavItems"
           :key="index"
@@ -385,7 +432,18 @@ provide('settingsModal', {
         </div>
       </div>
     </div>
-    <main id="app-router-view">
+    <main
+      id="app-router-view"
+      ref="sessionArea"
+      :class="{ 'session-area': isAgentView && sidebarCollapsed, 'sessions-docked': sessionsDocked }"
+    >
+      <SessionNavigation
+        v-if="sidebarCollapsed"
+        panel
+        :active="isAgentView"
+        :can-pin="canPinSessions"
+        :docked="sessionsDocked"
+      />
       <router-view v-slot="{ Component, route }">
         <keep-alive>
           <component
@@ -444,12 +502,26 @@ div.header,
 }
 
 #app-router-view {
+  --session-panel-width: 250px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   flex: 1;
   min-width: 0;
   overflow-y: auto;
+
+  &.session-area {
+    position: relative;
+  }
+
+  &.sessions-docked {
+    padding-inline-start: var(--session-panel-width);
+  }
+}
+
+.agent-layout > .header {
+  // 对话列表在两处之间切换，主栏和正文同一帧交接空间。
+  transition: none;
 }
 
 .header {
@@ -599,48 +671,6 @@ div.header,
     &.active {
       background: var(--bg-sider-hover);
       color: var(--main-color);
-    }
-  }
-
-  .primary-nav-row {
-    position: relative;
-
-    .nav-item {
-      padding-right: 38px;
-    }
-
-    &:hover .primary-new-chat,
-    &:has(:focus-visible) .primary-new-chat {
-      opacity: 1;
-      pointer-events: auto;
-    }
-  }
-
-  .primary-new-chat {
-    position: absolute;
-    top: 2px;
-    right: 2px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    height: 28px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--gray-600);
-    opacity: 0;
-    pointer-events: none;
-    transition: color 0.15s ease;
-
-    &:hover,
-    &:focus-visible {
-      color: var(--gray-1000);
-    }
-
-    &:focus-visible {
-      outline: 2px solid var(--main-color);
-      outline-offset: -2px;
     }
   }
 
@@ -891,10 +921,6 @@ div.header,
       }
     }
 
-    .primary-nav-row {
-      width: @sidebar-item-height;
-    }
-
     .nav {
       align-items: center;
       width: 100%;
@@ -942,11 +968,6 @@ div.header,
         }
       }
     }
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .header {
-    transition: none;
   }
 }
 @media (max-width: 767px) {

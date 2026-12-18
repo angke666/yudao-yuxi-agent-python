@@ -3,7 +3,6 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuxi.modules.documents.options import DOCUMENT_OPTIONS
-from yuxi.modules.documents.service import migrate_mineru_configuration
 from yuxi.modules.extensions.options import WEB_PROVIDER_OPTIONS, remote_skill_source_policy
 from yuxi.modules.knowledge.options import knowledge_url_import_policy
 from yuxi.modules.system.options import system_options
@@ -25,10 +24,10 @@ def get_option_definitions() -> dict[str, Option]:
     }
 
 
-async def ensure_options_in_db(db: AsyncSession) -> bool:
-    """同步定义并迁移 MinerU 旧设置，返回是否需要在提交后失效缓存。"""
+async def ensure_options_in_db(db: AsyncSession) -> None:
+    """同步配置定义并清理 aBridge 旧凭据。"""
     await sync_option_definitions(db, get_option_definitions())
-    retired = await get_option(db, "pp_structure_v3_ocr_host_opts")
-    if retired is not None:
-        await db.delete(retired)
-    return await migrate_mineru_configuration(db)
+    # 旧部署保留非敏感值供回退，停止读取地址覆盖和 APP 开关。
+    abridge = await get_option(db, "abridge_options")
+    if abridge is not None and "admin_token" in (abridge.value or {}):
+        abridge.value = {key: value for key, value in abridge.value.items() if key != "admin_token"}

@@ -13,6 +13,7 @@
       :is-loading="isLoading"
       :disabled="disabled"
       :send-button-disabled="sendButtonDisabled"
+      :send-label="sendLabel"
       :placeholder="placeholder"
       :mention="mention"
       :thread-id="threadId"
@@ -113,6 +114,7 @@ const props = defineProps({
   isLoading: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
   sendButtonDisabled: { type: Boolean, default: false },
+  sendLabel: { type: String, default: '' },
   mention: { type: Object, default: () => null },
   threadId: { type: String, default: '' },
   showExtra: { type: Boolean, default: false },
@@ -135,7 +137,7 @@ const inputRef = ref(null)
 const currentImages = ref([])
 let localIdSeed = 0
 const nextLocalId = () => `image-${(localIdSeed += 1)}`
-const placeholder = '问点什么？使用 @ 可以引用对话、文件、知识库、技能或智能体。'
+const placeholder = '问点什么？使用 @ 可以引用设备、对话、文件等。'
 
 const previewAttachments = computed(() => normalizeAttachmentPreviews(props.attachments))
 const updateValue = (val) => {
@@ -229,7 +231,11 @@ const handleAttachmentRemoved = (attachment) => {
   emit('remove-attachment', attachment.raw)
 }
 
-const handleSend = (mode = 'follow_up') => {
+const handleSend = (mode) => {
+  if (props.isLoading) {
+    emit('send')
+    return
+  }
   if (currentImages.value.some((image) => image.status === 'uploading')) {
     // 占位中的图还没有 base64，此时发送等于丢图；等上传完再发。
     message.warning('图片还在上传中，请稍候再发送')
@@ -242,7 +248,7 @@ const handleSend = (mode = 'follow_up') => {
     return
   }
 
-  emit('send', { images: [...currentImages.value], mode: typeof mode === 'string' ? mode : 'follow_up' })
+  emit('send', { images: [...currentImages.value], mode })
   currentImages.value = []
 }
 

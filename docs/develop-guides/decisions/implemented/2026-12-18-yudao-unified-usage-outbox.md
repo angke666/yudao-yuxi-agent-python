@@ -1,5 +1,10 @@
 # 芋道计量统一为引擎回执出箱
 
+## 简介
+
+芋道侧模型用量曾有引擎触发器和 Java 账本等多条来源，同一会话在不同入口口径不一致。本记录将计量统一为引擎在运行终态事务内写入的待投递回执出箱。
+
+
 状态：implemented
 类型：architecture
 Owner：backend/yuxi/modules/agents/services/managed_usage.py

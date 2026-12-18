@@ -146,20 +146,6 @@ const filteredProviders = computed(() => {
 const enabledProviders = computed(() => filteredProviders.value.filter((p) => p.is_enabled))
 const disabledProviders = computed(() => filteredProviders.value.filter((p) => !p.is_enabled))
 
-const providerStats = computed(() => {
-  let enabled = 0,
-    warning = 0,
-    models = 0
-  for (const p of providers.value) {
-    if (p.is_enabled) {
-      enabled++
-      if (p.credential_status === 'warning') warning++
-    }
-    models += p.enabled_models?.length || 0
-  }
-  return { total: providers.value.length, enabled, warning, models }
-})
-
 // ============ Helpers ============
 const getProviderAvatar = (provider) => {
   const providerId = provider?.provider_id?.toLowerCase()
@@ -761,33 +747,34 @@ onMounted(loadProviders)
 
 defineExpose({
   loading,
-  stats: providerStats,
   refresh: loadProviders
 })
 </script>
 
 <template>
   <div class="model-provider-manage-panel">
-    <PageShoulder v-model:search="searchQuery" search-placeholder="搜索供应商...">
-      <template #actions>
-        <a-button
-          class="yuxi-refresh-button lucide-icon-btn"
-          @click="loadProviders"
-          :disabled="loading"
-          aria-label="刷新供应商"
-        >
-          <RefreshCw
-            :size="14"
-            class="page-shoulder-refresh-icon"
-            :class="{ 'is-spinning': loading }"
-          />
-        </a-button>
-        <a-button v-if="granted('models', 'write')" type="primary" class="lucide-icon-btn" @click="openCreateProviderModal">
-          <Plus :size="14" />
-          新增供应商
-        </a-button>
-      </template>
-    </PageShoulder>
+    <Teleport defer to="#system-manage-header-actions">
+      <PageShoulder inline v-model:search="searchQuery" search-placeholder="搜索供应商...">
+        <template #actions>
+          <a-button
+            class="yuxi-refresh-button lucide-icon-btn"
+            @click="loadProviders"
+            :disabled="loading"
+            aria-label="刷新供应商"
+          >
+            <RefreshCw
+              :size="14"
+              class="page-shoulder-refresh-icon"
+              :class="{ 'is-spinning': loading }"
+            />
+          </a-button>
+          <a-button v-if="granted('models', 'write')" type="primary" class="lucide-icon-btn" @click="openCreateProviderModal">
+            <Plus :size="14" />
+            新增供应商
+          </a-button>
+        </template>
+      </PageShoulder>
+    </Teleport>
 
     <div
       v-if="!loading && enabledProviders.length === 0 && disabledProviders.length === 0"
@@ -930,7 +917,7 @@ defineExpose({
       <template #footer>
         <div class="provider-modal-footer">
           <a-button
-            v-if="granted('models', 'delete') && (editingProviderId)"
+            v-if="granted('models', 'delete') && editingProviderId"
             danger
             class="lucide-icon-btn"
             :disabled="saving"
@@ -942,7 +929,8 @@ defineExpose({
           <span v-else></span>
           <div class="provider-modal-footer-actions">
             <a-button :disabled="saving" @click="showProviderModal = false">取消</a-button>
-            <a-button v-if="granted('models', 'write')"
+            <a-button
+              v-if="granted('models', 'write')"
               type="primary"
               :loading="saving"
               @click="editingProviderId ? saveProvider() : createProvider()"
@@ -1123,7 +1111,8 @@ defineExpose({
               已启用模型 ({{ currentProviderForModels.enabled_models?.length || 0 }})
             </h4>
             <div class="actions">
-              <a-button v-if="granted('models', 'write')"
+              <a-button
+                v-if="granted('models', 'write')"
                 size="small"
                 class="lucide-icon-btn"
                 @click="openCreateModal(currentProviderForModels)"
@@ -1178,7 +1167,8 @@ defineExpose({
                 <span v-else>{{ model.dimension || '-' }}</span>
               </span>
               <span class="col-ops">
-                <a-button v-if="granted('models', 'write')"
+                <a-button
+                  v-if="granted('models', 'write')"
                   size="small"
                   class="model-test-button"
                   :class="{
@@ -1196,7 +1186,8 @@ defineExpose({
                   />
                   <Zap v-else :size="13" />
                 </a-button>
-                <a-button v-if="granted('models', 'write')"
+                <a-button
+                  v-if="granted('models', 'write')"
                   size="small"
                   class="lucide-icon-btn"
                   :title="`配置 ${getModelDisplayName(model)}`"
@@ -1205,7 +1196,8 @@ defineExpose({
                 >
                   <Settings2 :size="13" />
                 </a-button>
-                <a-button v-if="granted('models', 'delete')"
+                <a-button
+                  v-if="granted('models', 'delete')"
                   size="small"
                   danger
                   class="lucide-icon-btn"
@@ -1320,7 +1312,8 @@ defineExpose({
                     }}
                   </span>
                   <span v-else class="remote-price placeholder">N/A</span>
-                  <a-button v-if="granted('models', 'write')"
+                  <a-button
+                    v-if="granted('models', 'write')"
                     size="small"
                     :type="
                       currentProviderForModels.enabled_models?.some((m) => m.id === remoteModel.id)

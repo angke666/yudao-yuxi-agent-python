@@ -47,6 +47,15 @@ test("API、订阅和下载都使用固定 APP Key / end_user，幂等键与 cur
   );
 });
 
+test("请求失败时显示结构化错误的消息并保留 HTTP 状态", async () => {
+  const api = createApi({ baseUrl: "http://localhost:5173", key: "test-key", userId: "", appId: "" }, {
+    fetcher: async () => new Response(JSON.stringify({
+      detail: { code: "resource_conflict", message: "资源冲突" },
+    }), { status: 409 }),
+  });
+  await assert.rejects(() => api.listAgents(), { status: 409, message: "资源冲突" });
+});
+
 test("默认用户省略 X-End-User-Id，不发送客户端 X-App-Id", async () => {
   let headers;
   const api = createApi(

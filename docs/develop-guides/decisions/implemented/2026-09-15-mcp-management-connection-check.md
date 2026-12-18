@@ -1,12 +1,22 @@
 # 管理连接检查区分协议失败与零工具结果
 
+## 简介
+
+管理端连接检查复用运行时的发现包装器时，停用的服务返回空列表，连接异常也可能降级为空列表，路由把空列表报成成功，用户分不清零工具服务和没连上的配置。管理检查改用严格的发现入口，停用状态不阻止检查，连接异常返回固定 502。检查只证明工具发现协议，不写数据库和运行缓存。
+
 状态：implemented
 类型：bug-fix
 Owner：backend/yuxi/modules/extensions/mcp/service.py
 
 ## 问题
 
-管理端连接检查使用运行时工具发现包装器时，停用服务返回空列表，连接异常也可能降级为空列表。路由将空列表报告为成功，用户无法区分真实的零工具 MCP 服务与未建立连接的配置。
+管理端连接检查复用运行时工具发现包装器：
+
+- 停用的服务返回空列表；
+- 连接异常也可能降级为空列表；
+- 路由把空列表报告为成功。
+
+用户因此无法区分真实的零工具 MCP 服务与未建立连接的配置。
 
 ## 决策
 
@@ -28,7 +38,7 @@ Owner：backend/yuxi/modules/extensions/mcp/service.py
 
 `backend/test/integration/api/test_mcp_router.py` 复用共享 `test_client`、`admin_headers` 与 Compose 的真实 API、PostgreSQL，通过管理接口创建和清理唯一命名的 MCP 配置。测试在 api 容器内启动本地 Streamable HTTP MCP 协议对端，覆盖启用/停用零工具、停用有工具、协议服务错误和连接拒绝，并通过独立 PostgreSQL 连接逐列回读配置，确认检查无持久化副作用。运行缓存与统计不变由同进程 unit 验证。
 
-[Runtime System Tests](../../../../.github/workflows/system-tests.yml) 在既有 Compose 环境中使用测试管理员执行该 API 集成测试；本地运行复用相同环境与集成测试凭据配置：
+[Runtime System Tests](https://github.com/xerrors/Yuxi/blob/main/.github/workflows/system-tests.yml) 在既有 Compose 环境中使用测试管理员执行该 API 集成测试；本地运行复用相同环境与集成测试凭据配置：
 
 ```bash
 docker compose exec api uv run --group test pytest test/unit/services/test_mcp_management_inspection.py test/unit/services/test_mcp_service.py test/unit/routers/test_mcp_router.py -q

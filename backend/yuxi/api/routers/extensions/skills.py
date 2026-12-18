@@ -1,18 +1,19 @@
 """Skills 管理路由"""
 
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuxi.api.dependencies.auth import get_admin_user, get_db, get_required_user, get_superadmin_user
+from yuxi.infrastructure.http_disconnect import until_disconnected
 from yuxi.infrastructure.observability.logging import logger
 from yuxi.modules.extensions.skills.access import (
     get_allowed_skill_access_levels,
-    get_manageable_skill_or_raise,
     get_management_readable_skill_or_raise,
     is_builtin_skill,
     normalize_skill_share_config,
@@ -29,7 +30,6 @@ from yuxi.modules.extensions.skills.content import save_skill_content
 from yuxi.modules.extensions.skills.edit import (
     create_skill_node,
     delete_skill_node,
-    edit_shared_skill_dependencies,
     edit_shared_skill_file,
     export_skill_zip,
     get_skill_tree,
@@ -52,7 +52,6 @@ from yuxi.modules.extensions.skills.shared import (
     confirm_skill_install_draft,
     delete_skill,
     delete_skills_batch,
-    get_skill_dependency_options,
     update_skill_enabled,
     update_skill_share_config,
 )
@@ -64,6 +63,7 @@ from yuxi.modules.extensions.skills.versions import (
 )
 from yuxi.modules.identity.models import User
 from yuxi.modules.identity.permissions import normalize_permission_config, resolve_skill_permission
+from yuxi.shared.errors import StateConflictError, UpstreamError
 
 skills = APIRouter(prefix="/system/skills", tags=["skills"])
 user_skills = APIRouter(prefix="/skills", tags=["skills"])
@@ -89,26 +89,16 @@ class SkillFileUpdateRequest(BaseModel):
     expected_revision: str = Field(..., description="读取文件时取得的 SHA-256 修订值")
 
 
-class SkillDependenciesUpdateRequest(BaseModel):
-    tool_dependencies: list[str] = Field(default_factory=list, description="依赖的内置工具列表")
-    mcp_dependencies: list[str] = Field(default_factory=list, description="依赖的 MCP 服务列表")
-    skill_dependencies: list[str] = Field(default_factory=list, description="依赖的其他 skill slug 列表")
-    expected_revision: str = Field(..., description="读取根级 SKILL.md 时取得的修订值")
-
-
 class SkillVersionRequest(BaseModel):
     expected_revision: str = Field(..., min_length=1, description="当前整包修订")
 
 
 class SkillContentChange(BaseModel):
-    """完整编辑提交中的文件或依赖变更。"""
+    """完整编辑提交中的文件变更。"""
 
-    action: Literal["write", "create", "mkdir", "delete", "dependencies"]
+    action: Literal["write", "create", "mkdir", "delete"]
     path: str = ""
     content: str = ""
-    tool_dependencies: list[str] = Field(default_factory=list)
-    mcp_dependencies: list[str] = Field(default_factory=list)
-    skill_dependencies: list[str] = Field(default_factory=list)
 
 
 class SkillContentRequest(BaseModel):
@@ -205,57 +195,55 @@ async def create_uploaded_skill_draft_route(
         raise HTTPException(status_code=500, detail="解析上传 Skill 失败")
 
 
+@contextmanager
+def _remote_skill_errors(message: str):
+    """保留业务错误与断开信号，其他异常只记录类型，避免暴露远端输出。"""
+    try:
+        yield
+    except ValueError as exc:
+        _raise_from_value_error(exc)
+    except (HTTPException, StateConflictError, UpstreamError):
+        raise
+    except Exception as exc:
+        logger.error("{}，错误类型为 {}", message, type(exc).__name__)
+        raise HTTPException(status_code=500, detail=message) from None
+
+
 @user_skills.post("/remote/list")
 async def list_remote_skills_route(
+    request: Request,
     payload: RemoteSkillSourceRequest,
-    _current_user: User = Depends(get_required_user),
+    current_user: User = Depends(get_required_user),
 ):
-    try:
-        return {"success": True, "data": await list_remote_skills(payload.source, uid=str(_current_user.uid))}
-    except ValueError as e:
-        _raise_from_value_error(e)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to list remote skills from '{payload.source}': {e}")
-        raise HTTPException(status_code=500, detail="获取远程 skills 列表失败")
+    with _remote_skill_errors("获取远程 skills 列表失败"):
+        data = await until_disconnected(request, list_remote_skills(payload.source, uid=str(current_user.uid)))
+        return {"success": True, "data": data}
 
 
 @user_skills.post("/remote/search")
-async def search_remote_skills_route(payload: RemoteSkillSearchRequest, _current_user: User = Depends(get_required_user)):
-    try:
-        return {"success": True, "data": await search_remote_skills(payload.query, uid=str(_current_user.uid))}
-    except ValueError as e:
-        _raise_from_value_error(e)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to search remote skills with query '{payload.query}': {e}")
-        raise HTTPException(status_code=500, detail="搜索远程 skills 失败")
+async def search_remote_skills_route(
+    request: Request,
+    payload: RemoteSkillSearchRequest,
+    current_user: User = Depends(get_required_user),
+):
+    with _remote_skill_errors("搜索远程 skills 失败"):
+        data = await until_disconnected(request, search_remote_skills(payload.query, uid=str(current_user.uid)))
+        return {"success": True, "data": data}
 
 
 @user_skills.post("/remote/prepare")
 async def prepare_remote_skills_route(
+    request: Request,
     payload: RemoteSkillPrepareRequest,
     current_user: User = Depends(get_required_user),
 ):
-    try:
-        data = await create_remote_skill_draft(
-            source=payload.source,
-            skills=payload.skills,
-            operator=current_user,
-        )
+    with _remote_skill_errors("解析远程 Skills 失败"):
+        draft = create_remote_skill_draft(source=payload.source, skills=payload.skills, operator=current_user)
+        data = await until_disconnected(request, draft)
         allowed = get_allowed_skill_access_levels(current_user)
         data["allowed_access_levels"] = allowed
         data["default_share_config"] = normalize_skill_share_config(None, operator_uid=current_user.uid, allowed_access_levels=set(allowed))
         return {"success": True, "data": data}
-    except ValueError as e:
-        _raise_from_value_error(e)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to prepare remote skills from '{payload.source}': {e}")
-        raise HTTPException(status_code=500, detail="解析远程 Skills 失败")
 
 
 @user_skills.post("/install-drafts/{draft_id}/confirm")
@@ -373,25 +361,6 @@ async def list_skills_route(
     except Exception as e:
         logger.error(f"Failed to list manageable skills: {e}")
         raise HTTPException(status_code=500, detail="获取技能列表失败")
-
-
-@skills.get("/dependency-options")
-async def get_skill_dependency_options_route(
-    slug: str | None = Query(None, description="当前 Skill slug"),
-    current_user: User = Depends(get_required_user),
-    db: AsyncSession = Depends(get_db),
-):
-    try:
-        if slug:
-            await get_manageable_skill_or_raise(db, current_user, slug)
-        return {"success": True, "data": await get_skill_dependency_options(db, current_user, slug)}
-    except ValueError as e:
-        _raise_from_value_error(e)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to get skill dependency options: {e}")
-        raise HTTPException(status_code=500, detail="获取 skill 依赖选项失败")
 
 
 @skills.get("/builtin")
@@ -638,41 +607,6 @@ async def update_skill_file_route(
     except Exception as e:
         logger.error(f"Failed to update skill file '{slug}/{payload.path}': {e}")
         raise HTTPException(status_code=500, detail="更新技能文件失败")
-
-
-@skills.put("/{slug}/dependencies")
-async def update_skill_dependencies_route(
-    slug: str,
-    payload: SkillDependenciesUpdateRequest,
-    current_user: User = Depends(get_required_user),
-    db: AsyncSession = Depends(get_db),
-):
-    try:
-        item, revision = await edit_shared_skill_dependencies(
-            db,
-            slug=slug,
-            tool_dependencies=payload.tool_dependencies,
-            mcp_dependencies=payload.mcp_dependencies,
-            skill_dependencies=payload.skill_dependencies,
-            expected_revision=payload.expected_revision,
-            operator=current_user,
-        )
-        return {
-            "success": True,
-            "data": {
-                "skill": _serialize_skill_for_user(item, current_user),
-                "revision": revision,
-            },
-        }
-    except SkillEditConflict as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
-    except ValueError as e:
-        _raise_from_value_error(e)
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to update skill dependencies '{slug}': {e}")
-        raise HTTPException(status_code=500, detail="更新 skill 依赖失败")
 
 
 @skills.get("/{slug}/versions")

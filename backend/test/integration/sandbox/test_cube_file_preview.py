@@ -1,5 +1,6 @@
 """真实 VM、文件工具与 HTTP 预览读取同一用户投影。"""
 
+import asyncio
 import base64
 import shutil
 import uuid
@@ -8,6 +9,8 @@ import pytest
 from sqlalchemy import delete, update
 
 from test.integration.api.helpers import create_default_agent_thread, delete_created_threads
+from test.integration.sandbox.cube_requests import ensure_environment
+from yuxi.modules.agents.runtime.workspace_files import WorkspaceFileBackend
 from yuxi.modules.extensions.skills.access import get_skills_root_dir
 from yuxi.modules.extensions.skills.models import Skill
 from yuxi.modules.extensions.skills.projection import sync_user_accessible_skills
@@ -15,7 +18,7 @@ from yuxi.modules.extensions.skills.projection import sync_user_accessible_skill
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.self_managed_resources]
 
 
-async def test_skill_projection_bytes_match_vm_tools_and_http(resources, test_client, postgres_sessions):
+async def test_skill_projection_bytes_match_vm_and_http(resources, test_client, postgres_sessions):
     """来源变化、投影缺失、符号链接和撤权均不能改变实际挂载的读取边界。"""
     uid, password, provider, backend = resources
     slug = f"pytest-preview-{uuid.uuid4().hex}"
@@ -46,11 +49,13 @@ async def test_skill_projection_bytes_match_vm_tools_and_http(resources, test_cl
         (source / "image.png").write_bytes(png + b"new-source-version")
         path = f"/home/user/skills/{slug}/image.png"
 
-        guest = backend.execute(f"base64 -w0 {path}")
+        guest = await asyncio.to_thread(backend.execute, f"base64 -w0 {path}")
         assert guest.exit_code == 0, guest.output
         assert base64.b64decode(guest.output) == png
-        assert base64.b64decode(backend.read(path).file_data["content"]) == png
-        readonly = backend.execute(f"printf forbidden > {path}")
+        files = WorkspaceFileBackend(uid=uid)
+        assert base64.b64decode(files.read(path).file_data["content"]) == png
+        assert files.write(path, "forbidden").error is not None
+        readonly = await asyncio.to_thread(backend.execute, f"printf forbidden > {path}")
         assert readonly.exit_code != 0
         assert (projection / "image.png").read_bytes() == png
 
@@ -66,13 +71,14 @@ async def test_skill_projection_bytes_match_vm_tools_and_http(resources, test_cl
             assert response.content == png
         saved = await test_client.post(f"/api/v1/agents/sessions/{thread_id}/artifacts/save", json={"path": path}, headers=headers)
         assert saved.status_code == 200, saved.text
-        assert base64.b64decode(backend.read(saved.json()["saved_path"]).file_data["content"]) == png
+        assert base64.b64decode(files.read(saved.json()["saved_path"]).file_data["content"]) == png
 
-        environment = provider.get(uid)
+        environment = ensure_environment(provider, uid)
         provider.adapter.pause(environment)
         paused = await test_client.get(url, params={"preview": "true"}, headers=headers)
         assert paused.status_code == 200, paused.text
         assert paused.content == png
+        assert base64.b64decode(files.read(path).file_data["content"]) == png
         assert provider.adapter.state(environment).lower() == "paused"
 
         (projection / "image.png").unlink()
@@ -81,6 +87,7 @@ async def test_skill_projection_bytes_match_vm_tools_and_http(resources, test_cl
         (projection / "image.png").symlink_to(source / "image.png")
         linked = await test_client.get(url, headers=headers)
         assert linked.status_code == 403, linked.text
+        assert files.read(path).error is not None
         (projection / "image.png").unlink()
         (projection / "image.png").write_bytes(png)
 

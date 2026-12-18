@@ -4,8 +4,13 @@
       <div class="page-header-loading-bar"></div>
     </div>
     <div class="page-header-left">
-      <h1 class="page-header-title">{{ title }}</h1>
-      <nav v-if="tabs.length > 0" class="page-header-tabs" :aria-label="ariaLabel">
+      <h1 v-if="title" class="page-header-title">{{ title }}</h1>
+      <nav
+        v-if="tabs.length > 0"
+        class="page-header-tabs"
+        :class="{ 'page-header-tabs--standalone': !title }"
+        :aria-label="ariaLabel"
+      >
         <template v-for="item in tabs" :key="item.key">
           <RouterLink
             v-if="item.path"
@@ -21,6 +26,7 @@
             type="button"
             class="tab-item"
             :class="{ active: activeKey === item.key }"
+            :aria-pressed="activeKey === item.key"
             @click="emitChange(item)"
           >
             {{ item.label }}
@@ -39,7 +45,7 @@
 import { RouterLink } from 'vue-router'
 
 defineProps({
-  title: { type: String, required: true },
+  title: { type: String, default: '' },
   activeKey: { type: String, default: '' },
   tabs: { type: Array, default: () => [] },
   loading: { type: Boolean, default: false },
@@ -105,6 +111,12 @@ function emitChange(item) {
   min-width: 0;
 }
 
+.page-header-tabs--standalone {
+  padding-left: 0;
+  margin-left: 0;
+  border-left: 0;
+}
+
 .tab-item {
   display: inline-flex;
   align-items: center;
@@ -156,19 +168,15 @@ function emitChange(item) {
   .page-header-loading-bar {
     height: 100%;
     background: var(--main-color);
-    width: 30%;
+    width: 100%;
     position: absolute;
-    animation: page-header-loading-bar-anim 1.5s infinite linear;
+    animation: page-header-loading-bar-anim 2s ease-in-out infinite;
   }
 }
 
 @keyframes page-header-loading-bar-anim {
-  0% {
-    left: -30%;
-  }
-  100% {
-    left: 100%;
-  }
+  0%, 100% { opacity: 0.25; }
+  50% { opacity: 0.7; }
 }
 @media (max-width: 767px) {
   .page-header {

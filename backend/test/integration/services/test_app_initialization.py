@@ -19,7 +19,9 @@ from test.integration.support.postgres_schema import create_isolated_manager, dr
 from yuxi.bootstrap import app as app_init
 from yuxi.infrastructure.postgres import manager as manager_module
 from yuxi.infrastructure.postgres.connection import postgres_conninfo
-from yuxi.infrastructure.postgres.schema import get_schema_versions
+from yuxi.infrastructure.postgres.schema import BUSINESS_SCHEMA_VERSION, KNOWLEDGE_SCHEMA_VERSION, YUDAO_SCHEMA_VERSION, get_schema_versions
+from yuxi.modules.extensions.plugins import registry
+from yuxi.modules.extensions.plugins.base import YuxiPlugin
 from yuxi.modules.extensions.skills.builtin.sync import list_builtin_skill_specs
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration, pytest.mark.self_managed_resources]
@@ -40,6 +42,9 @@ async def isolated_app(monkeypatch, tmp_path):
     monkeypatch.setattr(manager, "close", AsyncMock())
     monkeypatch.setattr(app_init, "pg_manager", manager)
     monkeypatch.setattr(manager_module, "pg_manager", manager)
+    # app-init 的 Runner 授权使用 libpq，必须与 ORM 和 checkpoint 同用隔离 Schema。
+    monkeypatch.setenv("PGOPTIONS", f"-csearch_path={schema}")
+    monkeypatch.setenv("SANDBOX_POSTGRES_PASSWORD", "")
     monkeypatch.setenv("YUXI_SKILL_DATA_DIR", str(tmp_path))
     try:
         await pool.open()
@@ -67,11 +72,38 @@ async def persisted_facts(engine, root):
     return facts
 
 
+async def test_invalid_plugin_prevents_publishing_builtins(isolated_app, monkeypatch):
+    """错误引用专属连接的部署在发布任何共享定义前被拒绝。"""
+    _, engine, root = isolated_app
+
+    class ReportsPlugin(YuxiPlugin):
+        """模拟误把知识库专属连接当作共享连接的业务包。"""
+
+        plugin_id = "reports"
+        name = "报表"
+        description = "查询报表"
+        entry_skill = "reports"
+        skills = ("reports",)
+        mcps = ("knowledge",)
+
+    monkeypatch.setattr(registry, "REGISTERED_PLUGINS", (*registry.REGISTERED_PLUGINS, ReportsPlugin))
+    registry.get_plugins.cache_clear()
+    with pytest.raises(ValueError, match="不能引用专属 MCP"):
+        await app_init.main()
+    async with engine.connect() as conn:
+        assert await conn.scalar(text("SELECT to_regclass('mcp_servers')")) is None
+    assert not list(root.rglob("SKILL.md"))
+
+
 async def test_fresh_app_and_rerun_preserve_admin_values_and_shared_files(isolated_app):
     """完整初始化可重复执行，代码拥有的文件收敛且管理员字段保留。"""
     manager, engine, root = isolated_app
     await app_init.main()
-    assert await get_schema_versions(manager) == {"business": 3, "knowledge": 2, "yudao": 3}
+    assert await get_schema_versions(manager) == {
+        "business": BUSINESS_SCHEMA_VERSION,
+        "knowledge": KNOWLEDGE_SCHEMA_VERSION,
+        "yudao": YUDAO_SCHEMA_VERSION,
+    }
     before = await persisted_facts(engine, root)
     async with engine.begin() as conn:
         await conn.execute(text("UPDATE config_options SET value='{\"admin\":\"preserve-this-value\"}', updated_by='admin-sentinel'"))
@@ -114,7 +146,11 @@ async def test_failed_shared_stage_preserves_schema_and_retry_finishes(isolated_
     monkeypatch.setattr(app_init, "init_builtin_skills", AsyncMock(side_effect=OSError("fixture storage unavailable")))
     with pytest.raises(OSError, match="fixture storage unavailable"):
         await app_init.main()
-    assert await get_schema_versions(manager) == {"business": 3, "knowledge": 2, "yudao": 3}
+    assert await get_schema_versions(manager) == {
+        "business": BUSINESS_SCHEMA_VERSION,
+        "knowledge": KNOWLEDGE_SCHEMA_VERSION,
+        "yudao": YUDAO_SCHEMA_VERSION,
+    }
     async with engine.begin() as conn:
         assert await conn.scalar(text("SELECT count(*) FROM agents")) > 0
         await conn.execute(text("INSERT INTO knowledge_bases (kb_id,name,kb_type) VALUES ('retained','Retained','milvus')"))
@@ -126,16 +162,28 @@ async def test_failed_shared_stage_preserves_schema_and_retry_finishes(isolated_
 
 
 async def test_existing_schema_initializes_in_a_cold_process(isolated_app):
-    """独立进程不能依赖 pytest 预先注册的 ORM；移除装配后应复现缺陷。"""
+    """独立进程重跑时，按已建 Schema 核对完整 ORM 注册。"""
     manager, engine, root = isolated_app
     await app_init.main()
     async with engine.connect() as connection:
         schema = await connection.scalar(text("SELECT current_schema()"))
+        # 版本与 LangGraph checkpoint 表由各自的初始化器管理。
+        model_tables = await connection.scalars(
+            text("""
+                SELECT tablename FROM pg_tables WHERE schemaname = current_schema() AND tablename NOT IN (
+                    'yuxi_schema_migrations', 'checkpoints', 'checkpoint_blobs', 'checkpoint_writes', 'checkpoint_migrations',
+                    'yudao_model_receipts'
+                )
+            """)
+        )
+        expected_tables = ",".join(sorted(model_tables.all()))
     script = textwrap.dedent("""
         import asyncio
         import os
         from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+        from sqlalchemy.orm import configure_mappers
         from yuxi.bootstrap import app as initializer
+        from yuxi.infrastructure.postgres.base import BusinessBase, KnowledgeBase
         from yuxi.infrastructure.postgres.manager import pg_manager
 
         async def run():
@@ -148,7 +196,16 @@ async def test_existing_schema_initializes_in_a_cold_process(isolated_app):
             pg_manager.AsyncSession = async_sessionmaker(pg_manager.async_engine, expire_on_commit=False)
             if os.environ["APP_INIT_OMIT_MODELS"] == "1":
                 initializer.load_models = lambda: None
-            await initializer.main()
+            try:
+                await initializer.main()
+            finally:
+                # 缺失的关系模型可能在首次 ORM 查询时就报错，始终核对实际注册的表。
+                expected = set(os.environ["APP_INIT_MODEL_TABLES"].split(","))
+                registered = set(BusinessBase.metadata.tables) | set(KnowledgeBase.metadata.tables)
+                missing = sorted(expected - registered)
+                extra = sorted(registered - expected)
+                assert registered == expected, f"ORM registration mismatch: missing={missing}, extra={extra}"
+            configure_mappers()
 
         asyncio.run(run())
     """)
@@ -156,17 +213,26 @@ async def test_existing_schema_initializes_in_a_cold_process(isolated_app):
         result = await asyncio.to_thread(
             subprocess.run,
             [sys.executable, "-c", script],
-            env={**os.environ, "APP_INIT_TEST_SCHEMA": schema, "APP_INIT_OMIT_MODELS": omit_models},
+            env={
+                **os.environ,
+                "APP_INIT_TEST_SCHEMA": schema,
+                "APP_INIT_MODEL_TABLES": expected_tables,
+                "APP_INIT_OMIT_MODELS": omit_models,
+            },
             capture_output=True,
             text=True,
             timeout=30,
         )
         if omit_models == "1":
             assert result.returncode != 0
-            assert "InvalidRequestError" in result.stderr and "Project" in result.stderr
+            assert "ORM registration mismatch: missing=['" in result.stderr, result.stderr
         else:
             assert result.returncode == 0, result.stderr
-    assert await get_schema_versions(manager) == {"business": 3, "knowledge": 2, "yudao": 3}
+    assert await get_schema_versions(manager) == {
+        "business": BUSINESS_SCHEMA_VERSION,
+        "knowledge": KNOWLEDGE_SCHEMA_VERSION,
+        "yudao": YUDAO_SCHEMA_VERSION,
+    }
     await persisted_facts(engine, root)
 
 
@@ -215,87 +281,42 @@ async def test_app_lock_covers_shared_writes_until_completion(isolated_app, monk
         await asyncio.gather(*(task for task in (first, second) if task), return_exceptions=True)
 
 
-@pytest.mark.parametrize(
-    ("saved", "tier"),
-    [
-        ({"backend": "hybrid-engine", "effort": "high"}, "advanced"),
-        ({"backend": "vlm-engine", "effort": "high"}, "standard"),
-        ({"backend": "hybrid-engine", "effort": "medium"}, "standard"),
-        ({"backend": "vlm-engine"}, "standard"),
-        ({"effort": "high"}, "advanced"),
-        ({"backend": "old-unknown", "tier": "basic"}, "basic"),
-    ],
-)
-async def test_mineru_upgrade_persists_tier_without_overwriting_admin_fields(isolated_app, saved, tier):
-    """升级通过独立连接验证档位迁移、管理员字段保留及重跑幂等。"""
-    import json
-
-    manager, engine, _ = isolated_app
-    await app_init.main()
-    saved["server_url"] = "https://mineru.example/prefix"
-    async with engine.begin() as conn:
-        await conn.execute(
-            text("UPDATE config_options SET value=CAST(:value AS json), updated_by='migration-admin' WHERE key='mineru_ocr_host_opts'"),
-            {"value": json.dumps(saved)},
-        )
-    await app_init.main()
-    async with engine.connect() as conn:
-        row = (await conn.execute(text("SELECT value, updated_by, updated_at FROM config_options WHERE key='mineru_ocr_host_opts'"))).one()
-    assert row.value == {"server_url": saved["server_url"], "tier": tier}
-    assert row.updated_by == "migration-admin"
-    await app_init.main()
-    async with engine.connect() as conn:
-        assert (
-            await conn.execute(text("SELECT value, updated_by, updated_at FROM config_options WHERE key='mineru_ocr_host_opts'"))
-        ).one() == row
-    assert await get_schema_versions(manager) == {"business": 3, "knowledge": 2, "yudao": 3}
-
-
-async def test_invalid_legacy_mineru_config_fails_without_replacing_value(isolated_app):
-    """不能将未知旧档位静默迁移为默认值；失败事务保留原配置。"""
-    _, engine, _ = isolated_app
-    await app_init.main()
-    async with engine.begin() as conn:
-        await conn.execute(text("UPDATE config_options SET value='{\"backend\":\"unknown\"}' WHERE key='mineru_ocr_host_opts'"))
-    with pytest.raises(ValueError, match="MinerU"):
-        await app_init.main()
-    async with engine.connect() as conn:
-        assert await conn.scalar(text("SELECT value FROM config_options WHERE key='mineru_ocr_host_opts'")) == {"backend": "unknown"}
-
-
-async def test_retired_pp_structure_config_is_removed_without_redirecting_to_cloud(isolated_app):
-    """删除失效服务配置，保留旧选择为显式错误，云端三模型共用既有凭据。"""
+async def test_app_init_preserves_configured_ocr_services(isolated_app):
+    """按正式版的 OCR 配置形态保存地址与档位，回读启动同步后实际使用的配置。"""
     from yuxi.modules.documents.service import resolve_parse_options
 
     manager, engine, _ = isolated_app
     await app_init.main()
     async with engine.begin() as conn:
         await conn.execute(
-            text(
-                "INSERT INTO config_options (key, name, description, params, value) "
-                "VALUES ('pp_structure_v3_ocr_host_opts', 'retired', '', '{}', "
-                '\'{"server_url":"https://private.example.test"}\')'
-            )
+            text("""
+                UPDATE config_options
+                SET value='{"server_url":"https://mineru.example/prefix","tier":"advanced"}', updated_by='ocr-admin'
+                WHERE key='mineru_ocr_host_opts'
+            """)
         )
         await conn.execute(
-            text("UPDATE config_options SET value='{\"default_ocr_engine\":\"pp_structure_v3_ocr\"}' WHERE key='system_options'")
+            text("""
+                UPDATE config_options
+                SET value='{"api_token":"fixture-token","api_url":"https://cloud.example.test/jobs"}'
+                WHERE key='paddleocr_api_opts'
+            """)
         )
         await conn.execute(
-            text(
-                'UPDATE config_options SET value=\'{"api_token":"fixture-token","api_url":"https://cloud.example.test/jobs"}\' '
-                "WHERE key='paddleocr_api_opts'"
-            )
+            text("""
+                UPDATE config_options SET value='{"default_ocr_engine":"pp_structure_v3_ocr"}' WHERE key='system_options'
+            """)
         )
-    await app_init.main()
     await app_init.main()
     async with engine.connect() as conn:
-        assert await conn.scalar(text("SELECT count(*) FROM config_options WHERE key='pp_structure_v3_ocr_host_opts'")) == 0
-        assert await conn.scalar(text("SELECT value FROM config_options WHERE key='system_options'")) == {
-            "default_ocr_engine": "pp_structure_v3_ocr"
-        }
+        stored = (await conn.execute(text("SELECT value, updated_by FROM config_options WHERE key='mineru_ocr_host_opts'"))).one()
+        assert stored.value == {"server_url": "https://mineru.example/prefix", "tier": "advanced"}
+        assert stored.updated_by == "ocr-admin"
     async with manager.get_async_session_context() as session:
         with pytest.raises(ValueError, match="不支持的 OCR 引擎: pp_structure_v3_ocr"):
             await resolve_parse_options(db=session)
+        mineru = await resolve_parse_options({"ocr_engine": "mineru_ocr"}, session)
+        assert mineru.processor_kwargs == stored.value
         for engine_id in ("paddleocr_vl_1_6", "paddleocr_pp_ocrv6", "paddleocr_pp_structure_v3"):
             resolved = await resolve_parse_options({"ocr_engine": engine_id}, session)
             assert resolved.processor_kwargs == {"api_token": "fixture-token", "api_url": "https://cloud.example.test/jobs"}

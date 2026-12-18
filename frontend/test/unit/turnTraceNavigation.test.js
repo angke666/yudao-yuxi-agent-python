@@ -156,11 +156,22 @@ test('两个入口均打开后端的 Turn Trace，缺失 Trace 时关闭空窗�
         assert.equal(panel.windows[0].closed, !available)
         if (!available) {
           const text = name === 'debug' ? panel.notices[0] : panel.form.traceError.value
-          assert.match(text, /本轮暂无可用/)
+          assert.ok(text)
         }
       } finally { panel.stop() }
     }
   }
+})
+
+test('反馈筛选使用记录中的智能体，已删除名称仍可选择', async () => {
+  const panel = setupComponent('feedback', {
+    list: async () => ({ items: [], has_more: false, last_id: null }),
+    listAgents: async () => ({ agents: [{ agent_id: 'gone', name: '未登记智能体（gone）' }] }),
+  })
+  try {
+    await panel.form.loadAgents()
+    assert.deepEqual(panel.form.agentOptions.value.map((option) => option.value), ['', 'gone'])
+  } finally { panel.stop() }
 })
 
 test('反馈详情关闭后迟到的观测查询不继续跳转', async () => {

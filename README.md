@@ -1,4 +1,4 @@
-# yudao-yuxi-agent-python
+![语析 Yuxi 企业智能体平台](.github/media/hero.svg)
 
 [English](README.en.md)
 

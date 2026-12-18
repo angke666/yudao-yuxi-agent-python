@@ -6,14 +6,15 @@ import re
 import shutil
 import uuid
 from dataclasses import dataclass
-from pathlib import Path
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 import asyncpg
 import httpx
-from yuxi.modules.workspace.paths import normalize_workdir_path, user_workdir_host_dir
-from yuxi.modules.agents.models.runs import AGENT_RUN_TERMINAL_STATUSES
+
 from test.support.postgres import postgres_dsn
+from yuxi.modules.agents.models.runs import AGENT_RUN_TERMINAL_STATUSES
+from yuxi.modules.sandbox.models import COMMAND_OBLIGATION
+from yuxi.modules.workspace.paths import normalize_managed_workdir_path, normalize_workdir_path, user_workdir_host_dir
 
 TEST_RESOURCE_PREFIX = "YUXI_TEST_"
 TEST_SESSION_TITLE_PREFIX = f"{TEST_RESOURCE_PREFIX}SESSION_"
@@ -113,14 +114,17 @@ def _is_e2e_agent(agent: object, owner_uid: str) -> bool:
 
 
 def _resolve_test_workdir(uid: str, workdir_path: str) -> Path | None:
-    """校验并返回 UserWorkspace 内的 Project Workdir。"""
+    """校验并返回 UserWorkspace 内可清理的托管 Workdir。"""
     try:
         normalized = normalize_workdir_path(workdir_path)
     except ValueError as exc:
         raise RuntimeError(f"Test agent_session cleanup refuses invalid Workdir: {workdir_path!r}") from exc
     parts = PurePosixPath(normalized).parts
     if len(parts) < 2 or parts[0] != "projects":
-        raise RuntimeError(f"Test agent_session cleanup refuses non-project Workdir: {workdir_path!r}")
+        try:
+            normalize_managed_workdir_path(normalized)
+        except ValueError as exc:
+            raise RuntimeError(f"Test agent_session cleanup refuses non-managed Workdir: {workdir_path!r}") from exc
 
     try:
         workdir = user_workdir_host_dir(uid, normalized)
@@ -284,7 +288,8 @@ async def _validate_test_workdirs_exclusive(
         unexpected = owners - target_project_ids
         if unexpected:
             raise RuntimeError(
-                f"Test agent_session cleanup refuses shared or overlapping Workdir {workdir_path!r}; other projects: {', '.join(sorted(unexpected))}"
+                f"Test agent_session cleanup refuses shared or overlapping Workdir {workdir_path!r}; "
+                f"other projects: {', '.join(sorted(unexpected))}"
             )
         if not project_ids <= target_project_ids:
             raise RuntimeError(f"Test agent_session cleanup has an untracked Workdir owner: {workdir_path!r}")
@@ -317,16 +322,17 @@ async def validate_test_runs_terminal(thread_ids: set[str]) -> None:
                     target_ids,
                     list(AGENT_RUN_TERMINAL_STATUSES),
                 )
-                last = [dict(row) for row in rows]
                 nonterminal = [row for row in rows if row["status"] not in AGENT_RUN_TERMINAL_STATUSES]
                 if nonterminal:
                     details = ", ".join(f"{row['id']}={row['status']}" for row in nonterminal)
                     raise RuntimeError(f"test Run is not terminal: {details}")
-                if not rows:
+                commands = await _unfinished_test_commands(conn, target_ids)
+                if not rows and not commands:
                     return
+                last = [dict(row) for row in (*rows, *commands)]
                 await asyncio.sleep(0.2)
     except TimeoutError:
-        raise RuntimeError(f"test Run runtime cleanup did not finish: threads={sorted(thread_ids)}, last={last}") from None
+        raise RuntimeError(f"test Run or Sandbox cleanup did not finish: threads={sorted(thread_ids)}, last={last}") from None
     finally:
         if conn is not None:
             await conn.close()
@@ -340,7 +346,8 @@ async def list_test_pending_inputs(thread_ids: set[str]) -> list[tuple[str, str]
     conn = await asyncpg.connect(postgres_dsn())
     try:
         rows = await conn.fetch(
-            "SELECT thread_id, id FROM agent_inputs WHERE thread_id = ANY($1::text[]) AND kind = 'follow_up' AND status = 'pending' ORDER BY received_seq",
+            "SELECT thread_id, id FROM agent_inputs WHERE thread_id = ANY($1::text[])"
+            " AND kind = 'follow_up' AND status = 'pending' ORDER BY received_seq",
             sorted(thread_ids),
         )
         return [(str(row["thread_id"]), str(row["id"])) for row in rows]
@@ -402,11 +409,29 @@ async def delete_test_session_resources(
         await conn.close()
 
 
+async def _unfinished_test_commands(conn: asyncpg.Connection, thread_ids: list[str]) -> list[asyncpg.Record]:
+    """工作目录仍由独立 Sandbox 命令使用时，保留测试资源。"""
+    return await conn.fetch(
+        "SELECT id, status, cleanup_pending FROM session_commands JOIN sandbox_executions USING (id) "
+        f"WHERE thread_id = ANY($1::text[]) AND {COMMAND_OBLIGATION}",
+        thread_ids,
+    )
+
+
 async def _delete_test_session_rows(conn: asyncpg.Connection, thread_ids_list: list[str]) -> None:
     """使用调用方事务删除测试 Session 的完整历史。"""
 
+    if await _unfinished_test_commands(conn, thread_ids_list):
+        raise RuntimeError("Test agent_session cleanup refuses active Sandbox commands")
+    await conn.execute(
+        "WITH removed AS (DELETE FROM session_commands WHERE thread_id = ANY($1::text[]) RETURNING id) "
+        "DELETE FROM sandbox_executions USING removed WHERE sandbox_executions.id=removed.id",
+        thread_ids_list,
+    )
+
     session_rows = await conn.fetch(
-        "SELECT c.id, c.project_id, p.selection_status FROM sessions c JOIN projects p ON p.id = c.project_id AND p.uid = c.uid WHERE c.thread_id = ANY($1::text[])",
+        "SELECT c.id, c.project_id, p.selection_status FROM sessions c JOIN projects p ON p.id = c.project_id "
+        "AND p.uid = c.uid WHERE c.thread_id = ANY($1::text[])",
         thread_ids_list,
     )
     session_record_ids = [int(row["id"]) for row in session_rows]
@@ -432,10 +457,6 @@ async def _delete_test_session_rows(conn: asyncpg.Connection, thread_ids_list: l
     )
     message_ids = [int(row["id"]) for row in message_rows]
 
-    await conn.execute(
-        "DELETE FROM session_cooperation_events WHERE tree_root_thread_id = ANY($1::text[]) OR sender_thread_id = ANY($1::text[]) OR recipient_thread_id = ANY($1::text[])",
-        thread_ids_list,
-    )
     await conn.execute("DELETE FROM session_cooperation_runtimes WHERE tree_root_thread_id = ANY($1::text[])", thread_ids_list)
     await conn.execute("UPDATE sessions SET created_by_run_id = NULL WHERE id = ANY($1::int[])", session_record_ids)
     await conn.execute(
@@ -465,7 +486,8 @@ async def delete_orphaned_test_projects(owner_uid: str) -> None:
     conn = await asyncpg.connect(postgres_dsn())
     try:
         await conn.execute(
-            "DELETE FROM projects WHERE uid = $1 AND left(idempotency_key, char_length($2)) = $2 AND NOT EXISTS (SELECT 1 FROM sessions WHERE sessions.project_id = projects.id)",
+            "DELETE FROM projects WHERE uid = $1 AND left(idempotency_key, char_length($2)) = $2 "
+            "AND NOT EXISTS (SELECT 1 FROM sessions WHERE sessions.project_id = projects.id)",
             owner_uid,
             TEST_RESOURCE_PREFIX,
         )

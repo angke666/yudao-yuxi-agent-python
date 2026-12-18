@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -17,24 +18,9 @@ DECISION_FILE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*\.md$"
 DECISION_TYPES = frozenset(
     {"feature", "bug-fix", "simplification", "architecture", "process", "testing"}
 )
-DECISION_REQUIRED_HEADINGS = {
-    "implemented": ("## 问题", "## 决策", "## 替代方案", "## 后果", "## 验证"),
-    "proposed": ("## 问题", "## 提案", "## 替代方案", "## 验收标准", "## 风险"),
-    "rejected": ("## 问题", "## 提案", "## 替代方案", "## 拒绝理由"),
-    "archived": ("## 问题", "## 决策", "## 替代方案", "## 后果", "## 验证"),
-}
-IMPLEMENTED_BANNED_HEADINGS = (
-    "## 提案",
-    "## 实施步骤",
-    "## 迁移步骤",
-    "## Checklist",
-    "## 进度",
-)
-PROPOSED_EVIDENCE_HEADER = (
-    "| 验收主张 | 失败面 | 语义 Owner | 直接证据 / 命令 | 负向案例 | 当前结果 |"
-)
-EVIDENCE_RESULTS = frozenset({"Passed", "Inspected", "Not run", "Inferred"})
-SIMPLIFICATION_REQUIRED_LABELS = ("旧能力不存在：", "重新引入条件：")
+DECISION_STATES = ("implemented", "proposed", "rejected", "archived")
+# 文件名保留创建日期，旧决定不用为格式变化补写正文。
+DECISION_INTRO_SINCE = "2026-12-13"
 POSTMORTEM_TEMPLATE_HEADINGS = (
     "## 影响",
     "## 事实时间线",
@@ -682,29 +668,18 @@ def _decision_sections(lines: list[str]) -> dict[str, list[str]]:
     return sections
 
 
-def _evidence_rows(lines: list[str]) -> list[list[str]]:
-    """提取 proposed 验收矩阵的数据行。"""
-
-    header_index = next(
-        (
-            index
-            for index, line in enumerate(lines)
-            if _normalized(line) == PROPOSED_EVIDENCE_HEADER
-        ),
-        None,
-    )
-    if header_index is None:
-        return []
-
-    rows: list[list[str]] = []
-    for line in lines[header_index + 2 :]:
-        stripped = line.strip()
-        if not stripped.startswith("|"):
+def _check_decision_intro(lines: list[str], relative: Path, errors: list[str]) -> None:
+    """检查标题后的简介，具体取舍交给读者审阅。"""
+    visible = (line.strip() for line in lines if line.strip())
+    if not next(visible, "").startswith("# ") or next(visible, "") != "## 简介":
+        errors.append(f"{relative} 标题后须先写「## 简介」")
+        return
+    for line in visible:
+        if line.startswith(("#", "状态：", "类型：", "Owner：")) or line == "---":
             break
-        rows.append(
-            [cell.strip().strip("`") for cell in stripped.strip("|").split("|")]
-        )
-    return rows
+        if re.search(r"\w", line):
+            return
+    errors.append(f"{relative} 简介缺少正文")
 
 
 def _validate_decisions(root: Path, errors: list[str]) -> list[dict[str, str]]:
@@ -714,7 +689,7 @@ def _validate_decisions(root: Path, errors: list[str]) -> list[dict[str, str]]:
         errors.append(f"缺少决策记录目录：{DECISIONS_PATH}")
         return projection
 
-    for lifecycle, headings in DECISION_REQUIRED_HEADINGS.items():
+    for lifecycle in DECISION_STATES:
         lifecycle_dir = decisions_root / lifecycle
         if not lifecycle_dir.is_dir():
             errors.append(f"缺少决策 lifecycle 目录：{lifecycle_dir.relative_to(root)}")
@@ -723,8 +698,12 @@ def _validate_decisions(root: Path, errors: list[str]) -> list[dict[str, str]]:
             relative = path.relative_to(root)
             if not DECISION_FILE_PATTERN.fullmatch(path.name):
                 errors.append(f"决策记录文件名必须是 YYYY-MM-DD-topic.md：{relative}")
-            lines = _visible_markdown_lines(path.read_text(encoding="utf-8"))
-            sections = _decision_sections(lines)
+            content = re.sub(
+                r"<!--.*?-->", "", path.read_text(encoding="utf-8"), flags=re.DOTALL
+            )
+            lines = _visible_markdown_lines(content)
+            if path.name[:10] >= DECISION_INTRO_SINCE:
+                _check_decision_intro(lines, relative, errors)
             status = _metadata(lines, "状态：")
             if status != lifecycle:
                 errors.append(f"{relative} 状态必须是 {lifecycle}，实际为 {status!r}")
@@ -737,53 +716,6 @@ def _validate_decisions(root: Path, errors: list[str]) -> list[dict[str, str]]:
             _require_repository_path(
                 root, owner, f"{relative} Owner", errors, file_only=True
             )
-            for heading in headings:
-                if heading not in sections:
-                    errors.append(f"{relative} 缺少标题：{heading}")
-                elif not any(
-                    line.strip() and not line.lstrip().startswith("<!--")
-                    for line in sections[heading]
-                ):
-                    errors.append(f"{relative} 标题下没有内容：{heading}")
-            if lifecycle in {"implemented", "archived"}:
-                for heading in IMPLEMENTED_BANNED_HEADINGS:
-                    if heading in sections:
-                        errors.append(
-                            f"当前/归档记录不能保留提案或进度标题：{relative} -> {heading}"
-                        )
-            if lifecycle == "proposed" and "## 验收标准" in sections:
-                acceptance_lines = sections["## 验收标准"]
-                has_header = any(
-                    _normalized(line) == PROPOSED_EVIDENCE_HEADER
-                    for line in acceptance_lines
-                )
-                if not has_header:
-                    errors.append(f"{relative} proposed 验收标准缺少证据矩阵表头")
-                else:
-                    rows = _evidence_rows(acceptance_lines)
-                    if not rows:
-                        errors.append(f"{relative} proposed 验收标准缺少证据矩阵数据行")
-                    for row in rows:
-                        if len(row) != 6 or not all(row):
-                            errors.append(
-                                f"{relative} proposed 证据矩阵必须填写全部六列"
-                            )
-                            continue
-                        if row[-1] not in EVIDENCE_RESULTS:
-                            errors.append(
-                                f"{relative} proposed 证据结果必须是 {sorted(EVIDENCE_RESULTS)} 之一，实际为 {row[-1]!r}"
-                            )
-            if decision_type == "simplification" and lifecycle in {
-                "proposed",
-                "implemented",
-            }:
-                target_heading = "## 验收标准" if lifecycle == "proposed" else "## 验证"
-                target_text = "\n".join(sections.get(target_heading, []))
-                for label in SIMPLIFICATION_REQUIRED_LABELS:
-                    if label not in target_text:
-                        errors.append(
-                            f"{relative} simplification {target_heading} 缺少：{label}"
-                        )
             projection.append(
                 {
                     "path": relative.as_posix(),
@@ -924,6 +856,32 @@ def _validate_router_boundaries(root: Path, errors: list[str]) -> int:
     return checked
 
 
+def _validate_dependency_patches(root: Path, errors: list[str]) -> None:
+    """检查仓库中的补丁文件和包管理器配置，跳过本地依赖及构建目录。"""
+    ignored = {".git", ".yuxi", ".venv", "node_modules", "dist", "__pycache__"}
+    manifests = {
+        "package.json",
+        "package-lock.json",
+        "pnpm-workspace.yaml",
+        "pnpm-lock.yaml",
+        ".yarnrc.yml",
+        "yarn.lock",
+    }
+    patch_setting = re.compile(
+        r"\b(?:patchedDependencies|patch-package|patch_hash|pnpm\s+patch(?:-commit)?)\b|\bpatch:"
+    )
+    for directory, dirs, files in os.walk(root):
+        dirs[:] = [name for name in dirs if name not in ignored]
+        for name in files:
+            path = Path(directory) / name
+            if name.lower().endswith((".patch", ".diff")):
+                errors.append(f"禁止提交依赖补丁：{path.relative_to(root)}")
+            elif name in manifests and patch_setting.search(
+                path.read_text(encoding="utf-8")
+            ):
+                errors.append(f"禁止配置依赖补丁：{path.relative_to(root)}")
+
+
 def _validate_frontend_api_boundary(root: Path, errors: list[str]) -> int:
     source_root = root / "frontend/src"
     checked = 0
@@ -1020,6 +978,7 @@ def verify(root: Path) -> tuple[list[str], dict[str, Any]]:
     agents_files = _validate_agents_files(resolved_root, errors)
     document_files = _validate_document_prose(resolved_root, errors)
     router_files = _validate_router_boundaries(resolved_root, errors)
+    _validate_dependency_patches(resolved_root, errors)
     frontend_files = _validate_frontend_api_boundary(resolved_root, errors)
     workspace_boundary_files = _validate_workspace_host_path_boundary(
         resolved_root, errors

@@ -1,10 +1,16 @@
 # 个人空间拖拽上传与工具栏快捷入口
 
+## 简介
+
+个人空间的上传入口只有侧边栏下拉菜单，文件列表不能拖拽投放，也没有贴近当前目录的工具栏入口。当时把列表外壳改成投放区，新增拖拽根收集与目录递归，工具栏加仅图标的上传和新建文件夹按钮；混合拖入先传文件再传目录，失败即中止，成功部分不回滚。目录拖放依赖条目 API，缺失时退化为纯文件拖拽。
+
 状态：implemented
 类型：feature
 Owner：frontend/src/modules/workspace/ui/WorkspaceFileList.vue
 
 上传语义与批次约束的次要 Owner 是 frontend/src/modules/workspace/model/workspaceFolderUpload.js 与 frontend/src/pages/WorkspaceView.vue；目录上传的后端契约沿用 [2026-10-23 个人空间文件夹上传](2026-10-23-personal-space-folder-upload.md)，本次后端零改动。
+
+目录拖放与批次约定继续适用。当前上传入口的位置见[个人空间概览与文件阅读](2026-11-26-personal-space-overview.md)。
 
 ## 问题
 

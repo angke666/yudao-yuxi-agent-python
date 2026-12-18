@@ -13,7 +13,9 @@ from yuxi.infrastructure.postgres.schema import (
     KNOWLEDGE_SCHEMA_VERSION,
     YUDAO_SCHEMA_VERSION,
     get_schema_versions,
+    require_workspace_schema,
 )
+from yuxi.migrations.legacy import upgrade_legacy_fork
 from yuxi.migrations.managed_usage import install_managed_usage, upgrade_managed_usage_v2, upgrade_managed_usage_v3
 from yuxi.migrations.schema import (
     create_business_tables,
@@ -27,7 +29,7 @@ from yuxi.migrations.schema import (
 
 
 async def initialize_schema(manager: PostgresManager) -> None:
-    """在调用方持有初始化锁时建立空库基线，失败只清理本次半成品。"""
+    """在初始化锁内建立空库基线，或把旧库升到当前结构。"""
     versions = await get_schema_versions(manager)
     current = {"business": BUSINESS_SCHEMA_VERSION, "knowledge": KNOWLEDGE_SCHEMA_VERSION, "yudao": YUDAO_SCHEMA_VERSION}
     if versions.get("initializing") == 1:
@@ -35,8 +37,14 @@ async def initialize_schema(manager: PostgresManager) -> None:
         await drop_fresh_schema(manager)
         versions = {}
     if versions == current:
+        if await _needs_legacy_upgrade(manager):
+            await _upgrade_legacy(manager)
+            await require_workspace_schema(manager)
+            return
+        await require_workspace_schema(manager)
         return
-    if versions and versions.get("knowledge") == KNOWLEDGE_SCHEMA_VERSION and await _upgrade_managed_usage(manager, versions):
+    if versions and await _upgrade_legacy(manager, versions):
+        await require_workspace_schema(manager)
         return
     if versions:
         raise RuntimeError(f"Unsupported Yuxi schema versions: {versions}; required {current}")
@@ -65,25 +73,41 @@ async def initialize_schema(manager: PostgresManager) -> None:
         raise
 
 
-async def _upgrade_managed_usage(manager: PostgresManager, versions: dict[str, int]) -> bool:
-    """在单个事务内把芋道自有表升到当前版本；不认识的版本组合返回 False。
+async def _needs_legacy_upgrade(manager: PostgresManager) -> bool:
+    """同名 versions 下旧 v0.2.0 库仍缺上游结构，需要按旧库模式升级。"""
+    async with manager.async_engine.connect() as conn:
+        if await _table_exists(conn, "workspace_recent_files"):
+            return False
+        return (
+            await _table_exists(conn, "sandbox_commands")
+            or await _column_exists(conn, "sessions", "cooperation_name")
+            or await _column_exists(conn, "skills", "tool_dependencies")
+            or not await _column_exists(conn, "scheduled_agent_jobs", "target")
+        )
 
-    business 2 是安装回执前的上游基线；business 3 且无 yudao 域是 v0.2.0 把回执记在 business 上的旧库。
-    """
-    business, yudao = versions.get("business"), versions.get("yudao")
-    if (business, yudao) not in {(2, None), (3, None)}:
-        return False
+
+async def _upgrade_legacy(manager: PostgresManager, versions: dict[str, int] | None = None) -> bool:
+    """把 v0.2.0 或上游 v0.8.0 旧库升到当前结构与托管域版本；不认识的组合返回 False。"""
+    if versions is not None:
+        business, knowledge, yudao = versions.get("business"), versions.get("knowledge"), versions.get("yudao")
+        if (
+            knowledge != KNOWLEDGE_SCHEMA_VERSION
+            or business not in {2, BUSINESS_SCHEMA_VERSION}
+            or yudao not in {None, 2, YUDAO_SCHEMA_VERSION}
+        ):
+            return False
     async with manager.async_engine.begin() as conn:
-        if business == 2:
-            await install_managed_usage(conn)
-        await upgrade_managed_usage_v2(conn)
-        await upgrade_managed_usage_v3(conn)
-        await conn.execute(text("UPDATE yuxi_schema_migrations SET version=3 WHERE domain='business'"))
+        await upgrade_legacy_fork(conn)
+        await conn.execute(
+            text("UPDATE yuxi_schema_migrations SET version=:business WHERE domain='business'"),
+            {"business": BUSINESS_SCHEMA_VERSION},
+        )
         await conn.execute(
             text("""
-            INSERT INTO yuxi_schema_migrations (domain, version, applied_at) VALUES ('yudao', :version, CURRENT_TIMESTAMP)
-            ON CONFLICT (domain) DO UPDATE SET version=EXCLUDED.version, applied_at=EXCLUDED.applied_at
-        """),
+                INSERT INTO yuxi_schema_migrations (domain, version, applied_at)
+                VALUES ('yudao', :version, CURRENT_TIMESTAMP)
+                ON CONFLICT (domain) DO UPDATE SET version=EXCLUDED.version, applied_at=EXCLUDED.applied_at
+            """),
             {"version": YUDAO_SCHEMA_VERSION},
         )
     return True
@@ -96,6 +120,7 @@ async def _require_empty_database(manager: PostgresManager) -> None:
         set(BusinessBase.metadata.tables)
         | set(KnowledgeBase.metadata.tables)
         | {
+            "sandbox_commands",  # 旧版同步操作仍可能留下待清理进程。
             "tasks",  # 已退役的后台作业表仍属于旧库。
             "conversations",  # 已退役的业务表仍属于旧库，禁止被当作空库。
             "agent_input_messages",
@@ -111,3 +136,19 @@ async def _require_empty_database(manager: PostgresManager) -> None:
         existing = owned_tables.intersection(rows.scalars().all())
     if existing:
         raise RuntimeError(f"Fresh Yuxi schema requires an empty database; found {', '.join(sorted(existing))}")
+
+
+async def _table_exists(conn, name: str) -> bool:
+    return bool(await conn.scalar(text("SELECT to_regclass(:name) IS NOT NULL"), {"name": name}))
+
+
+async def _column_exists(conn, table: str, column: str) -> bool:
+    return bool(
+        await conn.scalar(
+            text(
+                "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+                "WHERE table_schema=current_schema() AND table_name=:table AND column_name=:column)"
+            ),
+            {"table": table, "column": column},
+        )
+    )

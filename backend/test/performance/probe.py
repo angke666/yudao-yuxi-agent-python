@@ -138,7 +138,6 @@ def run():
         "_load_user",
         "_validate_run_workdir_binding",
         "prepare_and_record_run_execution",
-        "append_run_event_best_effort",
     ):
         wrap(worker, name)
     for name in ("_resolve_agent_runtime", "_persist_agent_run_langfuse_trace"):
@@ -151,7 +150,6 @@ def run():
         "_build_middlewares",
         "create_agent",
         "create_memory_middleware",
-        "create_cooperation_middleware",
     ):
         wrap(graph, name)
     wrap(graph, "get_langgraph_checkpointer")

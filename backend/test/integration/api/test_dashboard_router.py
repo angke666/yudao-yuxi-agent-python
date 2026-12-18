@@ -10,34 +10,24 @@ import uuid
 import pytest
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from test.live_api_cleanup import make_test_session_title
 from yuxi.modules.agents.models.messages import Message
 from yuxi.modules.agents.models.sessions import Session
 from yuxi.shared.datetime import utc_now
-
-from test.live_api_cleanup import make_test_session_title
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 
 @pytest.mark.self_managed_resources
 async def test_dashboard_vm_stats_match_live_control_plane(test_client, admin_headers):
-    """真实 HTTP 计数与节点只读列表一致，不依赖数据库登记状态。"""
-    import httpx
+    """概览与同一部署的 Runner 真实计数一致，API 无需持有执行节点凭据。"""
+    from yuxi.modules.sandbox.client import SandboxClient
 
-    from yuxi.modules.agents.runtime.sandbox.cube import CubeAdapter
-
-    adapter = CubeAdapter()
-    headers = {"X-API-Key": adapter.config.api_key} if adapter.config.api_key else {}
-    async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
-        response = await client.get(f"{adapter.config.api_url}/v2/sandboxes", headers=headers)
-    response.raise_for_status()
-    instances = response.json()
+    expected = await SandboxClient().vm_stats()
     stats = await test_client.get("/api/dashboard/stats/vms", headers=admin_headers)
     assert stats.status_code == 200, stats.text
-    assert stats.json() == {
-        "active_vms": sum(instance["state"].lower() == "running" for instance in instances),
-        "total_vms": len(instances),
-    }
+    assert stats.json() == expected
 
 
 @pytest.mark.self_managed_resources
@@ -285,6 +275,7 @@ async def test_dashboard_http_counts_all_sessions_and_excludes_deleted(test_clie
 async def test_dashboard_http_reads_run_token_totals(test_client, admin_headers):
     """真实 HTTP 返回 PostgreSQL 同会话 Run 用量和缺失标记。"""
     from sqlalchemy import select
+
     from yuxi.modules.agents.models.runs import AgentRun
     from yuxi.modules.agents.models.turns import AgentTurn
 
@@ -309,8 +300,16 @@ async def test_dashboard_http_reads_run_token_totals(test_client, admin_headers)
             agent_session = (await db.execute(select(Session).where(Session.thread_id == thread_id))).scalar_one()
             for index, usage in enumerate(
                 [
-                    {"total": {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120}, "complete": True, "usage_reported_call_count": 1},
-                    {"total": {"input_tokens": 50, "output_tokens": 30, "total_tokens": 80}, "complete": True, "usage_reported_call_count": 1},
+                    {
+                        "total": {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120},
+                        "complete": True,
+                        "usage_reported_call_count": 1,
+                    },
+                    {
+                        "total": {"input_tokens": 50, "output_tokens": 30, "total_tokens": 80},
+                        "complete": True,
+                        "usage_reported_call_count": 1,
+                    },
                 ]
             ):
                 run_id = f"{marker}-{index}"

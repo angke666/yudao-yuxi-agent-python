@@ -1,12 +1,24 @@
 <script setup>
 import SessionNavigation from '@/modules/session/ui/SessionNavigation.vue'
+import { healthApi } from '@/apis/system_api'
 import { hostContext } from '@/shared/lib/hosting'
-import { ref, onBeforeUnmount } from 'vue'
+import { ref, provide, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
 import { createSessionRouteCache } from './sessionRouteCache'
 const cache = createSessionRouteCache(useRouter())
 onBeforeUnmount(cache.dispose)
 const showHistory = ref(false)
+const knowledgeEnabled = ref(null)
+provide('knowledgeEnabled', knowledgeEnabled)
+provide('settingsModal', { openSettingsModal: () => {}, closeSettingsModal: () => {} })
+onMounted(async () => {
+  try {
+    const data = await healthApi.getDiscovery()
+    knowledgeEnabled.value = data?.capabilities?.features?.knowledge === true
+  } catch {
+    knowledgeEnabled.value = false
+  }
+})
 </script>
 <template>
   <section class="studio-pane">

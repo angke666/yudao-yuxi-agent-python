@@ -1,61 +1,101 @@
 # 沙盒与文件系统机制
 
+模型命令从登记到清理经过授权、路径映射、环境隔离和回收。部署与运维见[沙盒配置与运维](../advanced/sandbox-operations.md)和[Container 沙盒](../advanced/container-sandbox.md)。
+
 ## 执行后端
 
-`SANDBOX_BACKEND` 只允许两个值：
+API 和 Worker 只经沙盒客户端提交操作，只有 `sandbox-runner` 连接 Cube 或 Docker，后端由 `SANDBOX_BACKEND` 选择。
 
-| 值 | 执行 Owner | 生命周期 | 隔离定位 |
-|---|---|---|---|
-| `cube` | 每用户一个持久 Cube VM | 跨 Run 复用，空闲休眠，显式重建 | Linux/KVM，强隔离 |
-| `container`（默认） | 独立 `sandbox-runner`，每 Run 一个临时容器 | 首次 `execute` 创建，Run 终态/取消/失败时销毁 | 普通 Docker/Podman，单租户或可信代码 |
+两种后端都跨 Run 复用：`container` 是默认后端，每会话一个临时容器，空闲到期销毁，隔离只到 Docker/Podman 级别，适合单租户或可信代码；`cube` 每用户一个持久 VM，空闲休眠，需要显式重建，隔离为 Linux/KVM。
 
-两种后端复用 Agent 工具入口、Workspace 虚拟路径、审批、审计和 Run lease。每个 Run 终态（包括 yielded）都登记 `runtime_cleanup_pending`；统一的 `cleanup_run` 确认资源释放后才清除责任。Cube 清理所属命令并保留用户 VM，container 删除所属 Run 容器。清理失败由现有恢复循环重试。
+两种后端共用工具入口、虚拟路径、审批、审计和租约。执行身份取自可信运行上下文：用户 UID、会话 `thread_id` 和已授权的相对 Workdir。模型不能指定执行账号、挂载来源或宿主路径。
 
-Steer 在原事务中提交旧 Run 的 yielded 状态及新 pending Run，提交后先清理旧环境再投递接续。即使周期补投提前到达，Run 领取边界也拒绝同 Thread 尚有清理责任的首次执行；清理恢复后由 pending 补投接续，不丢失已消费输入。
+## 一条对话命令 {#对话后台命令}
 
-Container 模式的部署、挂载、资源限制和能力差异见[Container 沙盒](../advanced/container-sandbox.md)。以下“用户 VM”段落描述 Cube 后端。
+### 登记与授权
 
-## Cube 用户 VM
+命令先过工具授权和审批。Worker 确认 Runner 能接手后，在同一事务里核对 Run 仍在运行、执行者和租约有效并写入登记；会话或 Project 不可用时拒绝。授权的 Workdir 以登记时的快照为准，之后改绑定只影响之后登记的命令，登记历史不随环境回收删除。
 
-每个用户固定一个持久 Cube VM。所有 Agent 对话共用普通账号 `user` 的软件、Home 和配置，自然并发执行；项目的 cwd、Run 结果、协作身份和执行名额仍分别管理。Agent 没有 sudo 权限，平台控制凭据不进入 VM 的环境变量或模型上下文。
+命令编号由对话、轮次和工具调用派生。同一工具调用重放沿用原编号和原登记时间，最多启动一次，已登记的只回读结果。领取窗口从原登记时间起算 30 秒，重放不延长；到期无人接手或启动准备失败时，关闭许可并返回 `not_started`。
 
-## 文件边界
+### 接手与隔离
 
-| 路径 | 文件 Owner | 是否唤醒 VM |
-|---|---|---|
-| `/home/user/workspace`、`~/workspace` | 宿主 UserWorkspace，读写同一份文件 | 否 |
-| Workspace 内的 `agents/skills` | 用户个人 Skills，可写 | 否 |
-| `/home/user/skills` | 用户获授权的共享投影，只读 | 否 |
-| `/home/user/.config`、venv、其他普通账号可访问路径 | VM 文件系统 | 是 |
+Runner 轮询已提交的命令，用登记时的 Workdir 快照和当前保存的环境变量准备环境，不重读 Project 绑定，再原子领取启动许可。快照无法规范化时按准备失败处理，不阻塞后续命令。用户改配置后，之后预检的命令用新环境变量，已运行的进程保持原环境，见[用户 Agent 环境变量](../advanced/configuration.md#用户-agent-环境变量)。
 
-`/home/user/workspace` 是当前用户 UserWorkspace 的直接可写持久挂载，`~/workspace` 是同一绝对路径的 Home 缩写。`/home/user/skills` 是获授权共享 Skills 的只读投影。固定路径由 `modules/workspace/runtime_paths.py` 拥有，Cube provider、文件工具、附件、产物与 Viewer 共用此契约。路径没有环境变量覆盖或历史别名。
+Cube 以无 sudo 的普通账号执行，可见整个 Workspace 和只读的 `/home/user/skills`，Home 与 `/tmp` 持久。Container 只挂载当前 Workdir、个人 Skills 和只读投影，其余 Workspace 路径由宿主文件工具读取，Home 与 `/tmp` 随容器回收清除。Cube 默认禁止私网出口，Container 默认无网络。
 
-默认 Project 工作目录位于 Workspace 的 `projects/YYYYMMDD/<六位标识>`，日期使用上海时间，标识取 Project UUID 前六位。路径分配避开用户已有文件和数据库目录绑定，重名按顺序添加 `-1`、`-2` 后缀。目录在数据库绑定提交后物化；已有时间戳目录继续按原绑定访问。手动创建的 linked Project 使用用户选择的现有目录。生成与校验由 `modules/workspace/paths.py` 拥有，取舍见[目录分层决策](../develop-guides/decisions/implemented/2026-10-15-project-workdir-date-layout.md)。
+### 启动、输出与等待
 
-`runtime/sandbox/backend.py` 保持现有文件和 execute 工具返回协议。`modules/workspace/runtime_files.py` 将共享路径交给宿主文件边界，拒绝 symlink 越界；其他路径通过固定普通账号的受追踪进程访问。Cube v0.7.3 的 HTTP 文件接口不能证明普通用户权限，因此不使用该接口；读写、编辑和搜索均由 VM 内核执行权限边界。模型不能指定执行账号。
+`execute` 从接手起等待，`wait_command` 最长等 600 秒，查到命令结束才返回，中途输出不提前结束等待；不带参数时列出活动命令和终态命令。`stop_command` 沿用执行审批，批准后复核用户、应用和对话，可停止前几轮的指定命令，已接手时先返回 `cancel_requested=true`。
 
-共享 Workspace 是用户工作文件，不是 Home 的备份。成果登记、预览和下载继续读取 Workspace 的最新文件；Home 中的成果需要先复制到 Workspace。个人 Skills 位于 Workspace 的 `agents/skills`，共享投影只包含用户获授权的来源。管理页远程 Skill CLI 在操作者 VM 的请求专属目录中运行，宿主安装边界校验发布文件，只清理该请求目录。
+`timeout` 从进程启动计时，等待结束、关闭页面或 Worker 断开都不改变执行时限。自然退出返回 `exited` 和退出码，确认超时或取消后为 `timed_out` 或 `cancelled`，无法确认时返回 `unknown`，Runner 继续清理，禁止重跑。
 
-收到当前线程的轮次终态通知时，文件面板使该线程的预览缓存失效，并重新读取正在展示的产物。面板关闭或切到其它标签期间也保留此失效结果，返回产物时读取最新内容；重复打开缺少修改时间和大小信息的交付卡片也重新读取。运行期间从文件树打开的 Workdir 文件继续按元数据变化刷新。预览读取失败时显示文件错误，重新打开或手动刷新可再次读取。当前预览读取实时文件，保留历史版本需要另存文件，缓存不提供历史快照。前端行为由[文件面板](https://github.com/xerrors/Yuxi/blob/main/frontend/src/modules/session/ui/workspace/AgentPanel.vue)与[会话工作区](https://github.com/xerrors/Yuxi/blob/main/frontend/src/modules/session/ui/SessionWorkspace.vue)拥有。
+Runner 合并输出后写入，进程退出时把末段输出和终态一起提交，超出上限时保留最新的完整 UTF-8 字符。续等时把 `next_cursor` 传给 `cursor` 只读新增输出，游标早于保留窗口返回 `truncated=true`；Runner 失联时 `output_incomplete=true` 表示末尾可能缺失。完整回执超过阈值时自动保存到当前 Workdir 的 `outputs/large_tool_results/`，能访问该目录的会话也能读到，不要在命令中打印凭据。
 
-## 生命周期与并发
+### 结算、停止与回收
 
-超级管理员的系统概览显示执行节点当前活跃 VM 数量与 VM 总数。`GET /api/dashboard/stats/vms` 只读配置节点的全部实例列表，运行中的实例计为活跃，休眠等其他实例计入总数；不会连接或唤醒 VM。数量在进入概览或点击 VM 总数旁的刷新按钮时更新，控制面不可用时显示未知值并提供重试，其他业务统计继续展示。
+终态和末段输出在同一事务写入，并推进原实例的活动时间。执行流退出码与来宾回执不一致时按 `unknown` 处理，清理确认后才释放占用。
 
-PostgreSQL 的 `user_sandboxes` 保存实例引用、代次、控制凭据和操作状态，`sandbox_commands` 保存所属 Run/attempt、执行标识与进程组。用户 advisory lock 协调创建、唤醒、休眠、重建与执行领取；命令运行期间不持有用户锁，因此同用户命令可以并行。
+命令登记提交后由 Runner 接手、执行和回收。停止本轮、停止整树、Run 完成或失败时，已提交的命令继续由 Runner 处理；引导接续的 Run 不接手旧命令，见[输入队列与调度](./agent-request-queue.md)。命令结果在环境回收后仍可读取。
 
-首次远端操作创建 VM，休眠后恢复原实例。默认空闲五分钟且没有活动 Run、文件操作或待清理命令时，worker 暂停 VM。状态查询和宿主文件编辑不延长 VM 活动时间。API/worker 关闭不删除环境。控制面断流或实例失联显式报错，不自动重建或盲目重试创建；中断创建通过操作标识核对 Cube 实际实例。
+`stop_command` 提交停止意图，超时或执行者失联时 Runner 依据持久句柄清理进程，停止只作用于原进程组和原 VM。终止未确认时保留待清理状态，阻止休眠与重建，无关命令可以继续；主动脱离进程组的守护进程不在取消保证内。
 
-Run 取消监听直接清理所属命令，超时与 lease 失效清理由持久句柄恢复。执行标识、环境代次和进程组一起核验，不能取消另一个 Run 或新代次 VM。清理直接启动普通用户 Python，不读取用户 shell 启动配置。终止未确认时保留待清理状态，阻止休眠与重建，无关命令可以继续。主动 `setsid` 脱离的守护进程不在普通进程组取消保证内。
+## 文件边界 {#文件边界}
 
-用户设置提供 `GET /api/user/sandbox` 和 `POST /api/user/sandbox/rebuild`。认证上下文决定用户身份，没有删除接口或 Public API。正在运行、取消收尾的 Run 和活动操作阻止重建，后端在用户锁内再次检查并返回 409。空闲确认后替换 VM 并增加代次，清除软件和 Home，保留 Workspace 与 Skills。
+`/home/user/workspace`（或 `~/workspace`）读写宿主 UserWorkspace 的同一份文件，Workspace 内的 `agents/skills` 是可写的个人 Skills，两者都不唤醒环境。`/home/user/skills` 是获授权的只读投影，HTTP 预览无需唤醒，执行 Shell 命令需要。来宾内其他路径宿主文件工具不可见，访问要唤醒环境。
 
-单节点部署要求见[沙盒配置与运维](../advanced/sandbox-operations.md)。原生节点重启恢复和资源压力隔离需要按部署环境单独验证。后台进程在休眠恢复后的连续运行不是产品承诺。
+### 工作目录绑定
 
-用户环境变量由 `services/environment.py` 保存和验证，runner 在开始执行流时使用已有数据库 session 读取一次快照，普通 shell 命令通过执行上下文复用。快照不进入运行清单或 checkpoint，退出后释放，重试 attempt 重新读取。无 Run 操作及手动验证读取最新配置，文件及清理进程使用独立干净环境。`POST /api/user/agent-env/verify` 通过同一持久命令执行器访问当前用户 VM，不改变当前 Run 或已有进程的环境变量；生效时机、结果边界与页面操作见[用户 Agent 环境变量](../advanced/configuration.md#用户-agent-环境变量)。
+未选 Project 的新对话在 Workspace 内分配 `agents/tasks/<日期>/<前缀>-<标识>`，日期用上海时间，命名规则见[工作目录命名决策](../develop-guides/decisions/implemented/2026-11-27-agent-task-workdir.md)。
 
-## 源码定位与验证
+目录随绑定持久保存，续聊、改标题、跨日打开都沿用原路径；个人空间删除该目录后，Project 绑定和消息仍可读取。会话打开时若绑定路径缺失或不可访问，会停用发送和恢复执行并显示原因，后端在执行入口校验同一绑定。托管目录只在新建隐式 Project 时创建，同一路径恢复后重新打开原对话即可继续。
 
-[Sandbox 公共入口](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/agents/runtime/sandbox/__init__.py)提供 Backend、可信上下文、后端选择及就绪检查；业务 service 不选择具体实现。[Cube provider](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/agents/runtime/sandbox/cube_provider.py)协调用户锁、环境代次、命令登记与清理，[Cube adapter](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/agents/runtime/sandbox/cube.py)执行远端普通账号协议，[Sandbox repository](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/agents/repositories/sandbox.py)保存环境与命令事实。[Workspace 路径契约](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/workspace/runtime_paths.py)和[文件边界](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/workspace/runtime_files.py)决定访问宿主共享文件还是 VM 文件。
+### 文件工具与产物
 
-[用户环境集成测试](https://github.com/xerrors/Yuxi/blob/main/backend/test/integration/sandbox/test_cube_user_environment.py)覆盖环境复用与生命周期，[文件边界测试](https://github.com/xerrors/Yuxi/blob/main/backend/test/integration/sandbox/test_cube_shared_mount_fuzz.py)检查共享挂载的路径约束，[Agent E2E](https://github.com/xerrors/Yuxi/blob/main/backend/test/e2e/test_cube_agent_execution_e2e.py)核对执行、产物和取消。命令返回成功后仍需读取目标文件及持久命令状态；Cube 节点不可用时，明确记录未执行范围。
+读类工具读取当前用户的 Workspace 和已授权的 `/home/user/skills` 投影，写类工具只能写 Workspace。文件工具校验挂载范围并拒绝符号链接，不创建容器也不唤醒 VM。在来宾内执行 Shell 会唤醒环境，即使只访问 Workspace；访问未挂载路径要用命令工具并沿用审批，要在对话里展示的文件先复制到当前 Workdir。成果登记、预览和下载只读 Workspace 的最新文件，不含 VM 的 Home 备份。
+
+## 生命周期与并发 {#生命周期与并发}
+
+### 占用与环境锁
+
+Cube 的实例引用、代次和操作状态保存在 PostgreSQL，两类后端都记录命令占用。命令准备、执行、待清理进程和来宾操作占用环境；纯聊天、只读查询和宿主文件编辑不延长空闲时间。
+
+Cube 用 PostgreSQL 会话级 advisory lock 按用户协调环境准备、休眠巡检、重建、外部会话恢复和浏览器绑定。命令领取是行级原子更新，不持这把锁，同一用户的命令可以并行。命令准备和重建等待锁；启动、恢复外部会话和巡检不等待，取不到锁时报错或跳过。
+
+Container 不用用户锁，Runner 在进程内按环境名加互斥锁，覆盖容器创建或复用、句柄分配、领取前归属复核和清扫；领取在锁内完成，运行期间不持锁。同一数据根只运行一个 Runner。
+
+### 空闲巡检与休眠
+
+Cube 巡检先筛出达到空闲阈值的运行实例，再逐个不等待地取用户锁，取不到就跳过本轮；取到后复核代次、状态和占用，跳过仍有操作或待清理命令的实例，持锁到暂停完成。Container 在进程内环境锁内复核原容器和命令状态，删除空闲或已排空的容器。
+
+### 外部会话保护
+
+新建或已暂停的 VM 默认无需外部检查。服务请求恢复原实例时，Runner 在用户锁内标记本轮运行可能有外部占用。缺少检查器时拒绝新的保活请求并推迟已标记实例的休眠；成功暂停或重建时清除，重启和暂停失败都不丢失保护。
+
+带标记的实例只在原用户锁内接受部署注册的休眠检查：安装标识与登记一致且全部允许才暂停，发现占用就跳过，异常时保留运行状态并报告失败，检查不刷新空闲计时。
+
+服务先登记正在打开的请求，再请求恢复已登记的原实例。Runner 冲突时最多等 15 秒但不重试恢复，仍以 `sandbox_busy` 拒绝并返回 409，宿主回调映射为 423 后由 aBridge Server 重新鉴权重试。会话结束且空闲足够时，下一轮巡检即可暂停，见[控制会话与休眠决策](../develop-guides/decisions/implemented/2026-12-14-cube-browser-session.md)。
+
+### 环境页与入口
+
+环境页按 `scope` 返回会话级或用户级环境。页面只展示 `actions` 列出的操作，禁用时用 `reason` 解释原因，只统计实际占用和待清理的操作。纯聊天不会阻止重建，已结束的对话仍可能有后台命令占用环境。
+
+[沙盒浏览器](../advanced/sandbox-operations.md#打开沙盒浏览器)的观看连接和 aBridge 控制会话独立保活。Runner 与来宾使用 WebSocket 检测断流，期间用一条带代次、实例和运行状态条件的更新刷新原 VM 的活动时间，更新失败时断开。断开后停止刷新。观看不持有用户锁，因此巡检在将实例切换为 `pausing` 时还要原子核对代次、实例、运行状态和空闲时间。
+
+Viewer 通过本人登录会话和原 VM 身份建立只读或可操作连接。每条连接独占一个 x11vnc 进程，传输权限在握手时固定。切换模式会重连，只有可操作连接的实际键鼠事件延长人工输入时间。详见[连接模式决策](../develop-guides/decisions/implemented/2026-12-16-cube-viewer.md)。
+
+个人 Cube 未创建或已休眠时，启动入口只启动本人环境，不依赖 aBridge。唤醒回执丢失时，页面用同一入口核对原实例；控制面和本地记录都确认在运行，才提供浏览器令牌。
+
+前端授权前复查环境状态，按需先启动，成功后才提交令牌；授权接口拒绝休眠或已替换的实例。登记或换绑须本人在设备页确认授权，查询接口只读登记和实例身份。设备离线或 VM 休眠不影响已生效的授权。
+
+### 重建
+
+重建会清除软件和 Home，保留 Workspace 与 Skills。页面在打开确认框时保存重建令牌，确认后提交；Runner 在用户锁内核对当前实例、故障状态和占用，实例已替换或故障状态改变时返回 409，要求刷新后重新确认。已登记命令、待清理资源和当前沙盒操作也会阻止重建。没有删除接口。
+
+## 失败、恢复与观察边界
+
+Runner 离线时，新的沙盒请求报告服务暂不可用，环境页清空旧状态并显示读取失败；已有对话命令仍可查询和申请停止，Runner 恢复后处理停止意图。
+
+执行器失联后，其他 Runner 按租约接管失联命令，只探测和停止原进程，不重放命令，旧执行器的心跳、输出和终态写入都会失效；保留的清理责任会阻止休眠和重建，直到原进程被核对或隔离。
+
+原实例无法恢复时 Runner 报错，不会自动创建空环境。原生节点重启恢复和资源压力隔离需按部署环境单独验证，后台进程在休眠恢复后的连续运行不是产品承诺。

@@ -7,11 +7,8 @@ export const useChatUIStore = defineStore(
   'chatUI',
   () => {
     // ==================== 聊天界面 UI 状态 ====================
-    // 加载状态
-    const isLoadingMessages = ref(false)
-
     // 应用侧边栏折叠态
-    const sidebarCollapsed = ref(false)
+    const sidebarCollapsed = ref(true)
     const navigationByUser = ref({})
     const userStore = useUserStore()
     const navigation = computed(() => navigationByUser.value?.[String(userStore.userId)] || {})
@@ -22,9 +19,10 @@ export const useChatUIStore = defineStore(
           : null,
       set: (threadId) => updateNavigation({ lastThreadId: threadId || null })
     })
-    const sessionsPinned = computed({
-      get: () => userStore.userId != null && navigation.value.sessionsPinned === true,
-      set: (pinned) => updateNavigation({ sessionsPinned: pinned })
+    // 旧版会在切换主栏时写入 sessionsPinned=false，无法据此判断主动收起。
+    const sessionsAutoPin = computed({
+      get: () => userStore.userId == null || navigation.value.sessionsAutoPin !== false,
+      set: (enabled) => updateNavigation({ sessionsAutoPin: enabled })
     })
     const sessionPeekOpen = ref(false)
     const projectsExpanded = ref(true)
@@ -53,37 +51,25 @@ export const useChatUIStore = defineStore(
       navigationByUser.value = {
         ...navigationByUser.value,
         [String(userStore.userId)]: {
-          lastThreadId: lastThreadId.value,
-          sessionsPinned: sessionsPinned.value,
+          ...navigation.value,
           ...patch
         }
       }
     }
 
-    /**
-     * 重置所有 UI 状态（不包括持久化状态）
-     */
-    function reset() {
-      isLoadingMessages.value = false
-    }
-
     return {
       // 状态
-      isLoadingMessages,
       sidebarCollapsed,
       navigationByUser,
       lastThreadId,
-      sessionsPinned,
+      sessionsAutoPin,
       sessionPeekOpen,
       projectsExpanded,
       recentExpanded,
       expandedProjects,
       projectVisibleCounts,
       navigationScrollTop,
-      projectPendingId,
-
-      // 方法
-      reset
+      projectPendingId
     }
   },
   {

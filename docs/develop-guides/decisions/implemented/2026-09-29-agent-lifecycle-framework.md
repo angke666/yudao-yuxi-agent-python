@@ -1,12 +1,19 @@
 # Agent 生命周期与服务边界
 
+## 简介
+
+普通消息原先先进请求表，恢复路径却直接创建消息和运行，两条路径没有同一个接收实体。决定每批消息先落成有序的 Input 并留下回执，调度器按会话加锁领取队头，在同一事务里创建 Turn 和首段 Run，提交后才投递队列。旧请求数据不迁移，新结构只用于新环境。
+
 状态：implemented
 类型：architecture
 Owner：backend/yuxi/modules/agents/services/inputs.py
 
 ## 问题
 
-普通消息曾先进入 AgentRunRequest，等待恢复直接创建 Message 和 Run；两条路径共用 request_id 却没有同一个接收实体。Thread、Session、队列、Run 和结果各自推断工作状态，steer 还会改写排队请求的 Turn 归属。旧聊天、Invocation 和 Public 入口重复管理幂等、事务和权限，使跨执行段的状态与结果难以从持久关系直接验证。
+- **两条接收路径。** 普通消息先进 AgentRunRequest，等待恢复却直接创建 Message 和 Run；两条路径共用 `request_id`，却没有同一个接收实体。
+- **工作状态靠推断。** Thread、Session、队列、Run 和结果各自推断这轮工作的状态。
+- **steer 改写归属。** steer 会改写排队请求的 Turn 归属。
+- **入口各自为政。** 旧聊天、Invocation 和 Public 入口重复管理幂等、事务和权限，跨执行段的状态与结果难以从持久关系直接验证。
 
 ## 决策
 
@@ -14,7 +21,7 @@ Owner：backend/yuxi/modules/agents/services/inputs.py
 
 Thread 是长期对话和调度隔离范围，Public Session 只在 HTTP 边界将名称映射到同一 Thread。每批消息规范化为有序的持久 Input；InputReceipt 保存接收序号、命令类型、意图摘要和作用域幂等键。排队 follow-up 尚无 Turn。调度器按 Thread 锁领取 FIFO 队头时，在同一事务创建 Turn、首段 pending Run，并固定 Input、Message 与 Run 归属。一个 Turn 可有多段 Run；工具循环不自行分段。
 
-[输入用例](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/agents/services/inputs.py)负责校验、配置冻结、接收与回执；[调度器](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/agents/services/scheduler.py)负责领取、steer 批次和提交后投递；[Turn 用例](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/agents/services/turns.py)负责等待点、恢复、取消与最终结果；[Run 用例](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/agents/services/runs.py)负责执行 owner、lease、终态和 checkpoint 收敛。PostgreSQL Schema 约束 Turn 的当前 Run、结果 Run 及 Input 的消费归属；查询从这些关系投影，不沿相邻 Run 猜测结果。顶层用例拥有提交；ARQ 投递、取消信号和目录物化只在 owning transaction 提交后发生，持久 pending Run（含子 Run）按原 Run ID 补投，子 Run 在自身 Turn 复核执行 ownership。
+[输入用例](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/agents/services/inputs.py)负责校验、配置冻结、接收与回执；[调度器](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/agents/services/scheduler.py)负责领取、steer 批次和提交后投递；[Turn 用例](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/agents/services/turns.py)负责等待点、恢复、取消与最终结果；[Run 用例](https://github.com/xerrors/Yuxi/blob/main/backend/yuxi/modules/agents/services/runs.py)负责执行 owner、lease、终态和 checkpoint 收敛。PostgreSQL Schema 约束 Turn 的当前 Run、结果 Run 及 Input 的消费归属；查询从这些关系投影，不沿相邻 Run 猜测结果。顶层用例拥有提交；ARQ 投递和取消信号只在 owning transaction 提交后发生。持久 pending Run（含子 Run）按原 Run ID 补投，子 Run 在自身 Turn 复核执行 ownership。初始会话的目录创建时机见[目录删除与会话继续执行](2026-11-27-agent-task-workdir.md)。
 
 输入优先级、Thread 级 steer 合批与暂停保留规则由[优先输入队列决策](2026-10-01-thread-priority-input-queue.md)接续。worker 在工具批次结果和 PostgreSQL checkpoint 已保存的安全边界将旧 Run 标记 yielded，再以同一 Turn 建立下一 Run；无 steer 的普通工具调用继续原 Run。等待点绑定 interrupted Run，普通消息在 waiting 期间被拒绝；结构化回答或审批一次性消费等待点并创建恢复 Run。取消暂停待消费队列；执行树与等待 checkpoint 清理完成前 Turn 保持 cancelling，checkpoint 清理中断后可沿已保存的取消标记重入。失败也暂停后续队列，用户显式继续才领取下一输入。
 

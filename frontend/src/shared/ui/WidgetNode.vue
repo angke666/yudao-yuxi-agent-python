@@ -117,13 +117,20 @@
         :node="child"
         :disabled="disabled"
         :thumbnail="node.type === 'ImageGroup' || thumbnail"
+        :hide-chart-title="child.type === 'Chart' && chartHeading === child.label"
         :previewable="previewable"
         @preview="previewImage($event, index)"
         @action="emit('action', $event)"
       />
     </template>
   </component>
-  <WidgetChart v-else-if="node.type === 'Chart'" :node="node" :disabled="disabled" />
+  <WidgetChart
+    v-else-if="node.type === 'Chart'"
+    :node="node"
+    :disabled="disabled"
+    :hide-title="hideChartTitle"
+  />
+  <WidgetDataView v-else-if="Object.hasOwn(dataViewProperties, node.type)" :node="node" />
   <WidgetImage
     v-else-if="node.type === 'Image'"
     :node="node"
@@ -163,18 +170,27 @@
 <script setup>
 import { computed, ref } from 'vue'
 import { BookOpen, FileText, Lightbulb, Info, Check, Plus, Search, ChevronRight } from '@lucide/vue'
-import WidgetChart from '@/shared/ui/WidgetChart.vue'
+import { createAsyncPanel } from '@/shared/lib/asyncPanel'
+import WidgetDataView from './WidgetDataView.vue'
+import { dataViewProperties } from '@/shared/lib/widgetDataViews'
 import WidgetImage from '@/shared/ui/WidgetImage.vue'
 import { widgetFormMessage } from '@/shared/lib/chatWidgets'
+defineOptions({
+  components: { WidgetChart: createAsyncPanel(() => import('./WidgetChart.vue')) }
+})
 const props = defineProps({
   node: { type: Object, required: true },
   disabled: Boolean,
   thumbnail: Boolean,
+  hideChartTitle: Boolean,
   previewable: { type: Boolean, default: true }
 })
 const emit = defineEmits(['action', 'preview'])
 const fieldValue = ref(props.node.defaultValue || '')
 const formError = ref('')
+const chartHeading = computed(() =>
+  props.node.children?.find((child) => child.type === 'Title')?.value
+)
 const containers = {
   Card: 'section',
   Row: 'div',
@@ -222,10 +238,10 @@ const nodeStyle = computed(() => {
         evenly: 'space-evenly'
       }[node.justify] || node.justify
   if (node.flex !== undefined) {
-    style.flexGrow = node.flex === 0 ? 0 : 1
+    style.flexGrow = node.flex === 'auto' ? 1 : node.flex
     style.flexShrink = 1
-    // 等分列保留 Row 的换行基准，非扩展列按内容计算宽度。
-    if (node.flex !== 1) style.flexBasis = 'auto'
+    // 有权重的列保留 Row 的换行基准，0 和 auto 按内容计算基准。
+    if (node.flex === 0 || node.flex === 'auto') style.flexBasis = 'auto'
   }
   if (textTags[node.type]) {
     const sizes = {

@@ -234,13 +234,14 @@ chmod 600 "$env_file"
 
 # 只接收初始化拥有的输入，不把宿主全部环境或开发配置复制进新部署。
 for name in SILICONFLOW_API_KEY WEB_SEARCH_PROVIDER DOUBAO_SEARCH_API_KEY TAVILY_API_KEY DEEPSEEK_API_KEY \
-    JWT_SECRET_KEY API_KEY_DERIVATION_SECRET YUXI_INSTANCE_ID YUXI_ENV \
+    JWT_SECRET_KEY API_KEY_DERIVATION_SECRET YUXI_INSTANCE_ID YUXI_ENV YUXI_ENCRYPTION_KEY \
+    SANDBOX_POSTGRES_PASSWORD SANDBOX_POSTGRES_URL \
     POSTGRES_PASSWORD NEO4J_PASSWORD MINIO_ACCESS_KEY MINIO_SECRET_KEY \
-    CUBE_API_URL CUBE_API_KEY CUBE_PROXY_NODE_IP CUBE_PROXY_PORT_HTTP CUBE_TEMPLATE_ID \
+    CUBE_ENDPOINT CUBE_API_KEY CUBE_PROXY_NODE_IP CUBE_PROXY_PORT_HTTP CUBE_TEMPLATE_ID \
     CUBE_NODE_USER_DATA_DIR CUBE_NODE_SKILL_PROJECTION_DIR \
     SANDBOX_BACKEND SANDBOX_RUNNER_TOKEN SANDBOX_RUNNER_URL SANDBOX_CONTAINER_IMAGE \
     SANDBOX_CONTAINER_IMAGE_DIGEST SANDBOX_CONTAINER_NETWORK SANDBOX_CONTAINER_UID SANDBOX_CONTAINER_GID \
-    COMPOSE_PROJECT_NAME YUXI_STATE_DIR YUXI_FRONTEND_PORT; do
+    COMPOSE_PROJECT_NAME YUXI_STATE_DIR YUXI_FRONTEND_PORT YUXI_PUBLIC_URL ABRIDGE_PUBLIC_ORIGIN YUXI_ABRIDGE_PORT; do
     if [ "${!name+x}" = x ]; then
         case "$name" in
             JWT_SECRET_KEY|API_KEY_DERIVATION_SECRET)
@@ -283,17 +284,24 @@ case "$sandbox_backend" in
     *) fail "SANDBOX_BACKEND must be cube or container." ;;
 esac
 set_env_value SANDBOX_BACKEND "$sandbox_backend"
-if [ "$sandbox_backend" = container ]; then
-    runner_token=$(get_env_value SANDBOX_RUNNER_TOKEN)
-    if [ -z "$runner_token" ]; then
-        set_env_value SANDBOX_RUNNER_TOKEN "$(generate_hex 32)"
-    else
-        security_secret_is_valid "$runner_token" || fail "SANDBOX_RUNNER_TOKEN must be at least 32 characters without surrounding whitespace or quotes."
-    fi
+if [ -z "$(get_env_value YUXI_ENCRYPTION_KEY)" ]; then
+    set_env_value YUXI_ENCRYPTION_KEY "$(head -c 32 /dev/urandom | base64 | tr '+/' '-_')"
+fi
+if [ -z "$(get_env_value SANDBOX_POSTGRES_URL)" ] && [ -z "$(get_env_value SANDBOX_POSTGRES_PASSWORD)" ]; then
+    set_env_value SANDBOX_POSTGRES_PASSWORD "$(generate_hex 32)"
+fi
+runner_token=$(get_env_value SANDBOX_RUNNER_TOKEN)
+if [ -z "$runner_token" ]; then
+    set_env_value SANDBOX_RUNNER_TOKEN "$(generate_hex 32)"
+else
+    security_secret_is_valid "$runner_token" || fail "SANDBOX_RUNNER_TOKEN must be at least 32 characters without surrounding whitespace or quotes."
 fi
 
 if [ "$(get_env_value YUXI_ENV)" = production ]; then
     compose_file=docker-compose.prod.yml
+    if [ -z "$(get_env_value YUXI_PUBLIC_URL)" ] || [ -z "$(get_env_value ABRIDGE_PUBLIC_ORIGIN)" ]; then
+        echo "Warning: Missing public origins default to localhost. Set YUXI_PUBLIC_URL and ABRIDGE_PUBLIC_ORIGIN to public HTTPS origins before using aBridge sign-in." >&2
+    fi
     for name in POSTGRES_PASSWORD NEO4J_PASSWORD MINIO_ACCESS_KEY MINIO_SECRET_KEY; do
         if [ -z "$(get_env_value "$name")" ]; then
             set_env_value "$name" "$(generate_hex 32)"
@@ -306,16 +314,14 @@ if [ "$(get_env_value YUXI_ENV)" = production ]; then
             sha256:*) ;;
             *) fail "SANDBOX_CONTAINER_IMAGE_DIGEST must start with sha256:" ;;
         esac
-    else
-        for name in CUBE_API_URL CUBE_PROXY_NODE_IP; do
-            ensure_required_value "$name"
-        done
     fi
 fi
 
 echo "✅ Configuration saved to ${env_file}."
-if [ "$sandbox_backend" = container ]; then
-    echo "🐳 Container sandbox selected: start services with docker compose --profile container up -d."
+if [ "$env_file" = .env ] && [ "$compose_file" = docker-compose.yml ]; then
+    echo "🐳 Start services with docker compose up -d."
+else
+    printf '🐳 Start services with YUXI_ENV_FILE=%q docker compose --env-file %q -f %q up -d.\n' "$env_file" "$env_file" "$compose_file"
 fi
 if [ "$skip_images" = 1 ]; then
     echo "Image preparation skipped (YUXI_INIT_SKIP_IMAGES=1)."
@@ -355,16 +361,6 @@ for image in "${images[@]}"; do
         exit 1
     fi
 done
-
-# MinIO 官方镜像已全面下架，改为从仓库内 Dockerfile 构建
-echo "🔄 Building minio and storage-init images..."
-if YUXI_ENV_FILE="$env_file" docker compose --env-file "$env_file" -f "$compose_file" build minio storage-init; then
-    echo "✅ Successfully built minio and storage-init images"
-else
-    echo "❌ Failed to build minio or storage-init image"
-    exit 1
-fi
-
 
 echo ""
 echo "🎉 Initialization complete!"

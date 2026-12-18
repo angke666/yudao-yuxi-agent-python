@@ -1,76 +1,64 @@
-"""验证嵌套节点安装入口只修改 host.quota，并拒绝未知布局。"""
+"""验证官方安装入口和 Yuxi 模板。"""
 
+import os
+import re
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-
-BASE = '''other:
-  enabled: true
-host:
-  quota:
-    mcpu_limit: 0
-    mem_limit: ""
-    mvm_limit: 0
-    creation_concurrent_num: 0
-    paused_resource_release_ratio: 0.0
-  gc:
-    creation_concurrent_num: 99
-'''
-
-EXPECTED = '''other:
-  enabled: true
-host:
-  quota:
-    mcpu_limit: 128000
-    mem_limit: "128Gi"
-    mvm_limit: 512
-    creation_concurrent_num: 4
-    paused_resource_release_ratio: 1.0
-  gc:
-    creation_concurrent_num: 99
-'''
+ROOT = Path(__file__).resolve().parents[2]
+SETUP = ROOT / "docker/cube/setup-node.sh"
 
 
 class CubeNodeSetupTest(unittest.TestCase):
-    """在临时文件中执行实际安装脚本的配额编辑代码。"""
+    """保持一键入口与官方发行包一致。"""
 
-    def run_editor(self, content: str) -> tuple[subprocess.CompletedProcess, str]:
-        """替换固定配置路径，不执行安装或节点重启。"""
-        script = Path(__file__).resolve().parents[2] / 'docker/cube/setup-node.sh'
-        code = script.read_text().split("    python3 - <<'PY'\n", 1)[1].split('\nPY\n', 1)[0]
+    def test_sandbox_images_pin_the_same_skills_cli(self):
+        """两个独立构建入口都要提供同一版 CLI，避免解析与执行行为漂移。"""
+        images = (ROOT / "docker/sandbox.Dockerfile", SETUP.parent / "Dockerfile.user")
+        versions = [re.findall(r"\bskills@(\d+\.\d+\.\d+)\b", image.read_text()) for image in images]
+        self.assertEqual(len(versions[0]), 1)
+        self.assertEqual(*versions)
+
+    def test_cube_client_matches_abridge_server(self):
+        """升级服务端时同步更新默认模板的客户端版本和发行包摘要。"""
+        server = (ROOT / "docker/abridge.yml").read_text()
+        template = (SETUP.parent / "Dockerfile.user").read_text()
+        versions = re.findall(r"ghcr.io/xerrors/abridge:(\d+\.\d+\.\d+)@sha256:", server)
+        self.assertEqual(len(versions), 1)
+        version = versions[0]
+        archive = f"https://github.com/xerrors/aBridge/releases/download/v{version}/abridge-client-browser-{version}-linux.tar.gz"
+        self.assertRegex(template.replace("\\\n", " "), rf"ADD --checksum=sha256:[a-f0-9]{{64}}\s+{re.escape(archive)}\s")
+
+    def test_installer_uses_official_bundle(self):
+        """安装过程不改写发行包，不调整节点配额。"""
+        subprocess.run(["bash", "-n", SETUP], check=True)
+        setup = SETUP.read_text()
+        self.assertIn('bash "$release/install.sh" --yes', setup)
+        self.assertNotIn("ONE_CLICK_PACKAGE_TAR", setup)
+        self.assertNotIn("cubeopscli", setup)
+        self.assertNotIn("kernel-cmdline", (SETUP.parent / "build-template.sh").read_text())
+
+    def test_cube_tests_require_explicit_isolation_and_private_endpoint(self):
+        """缺失专用拓扑或地址时拒绝执行，凭据不能出现在 Docker 命令参数中。"""
         with tempfile.TemporaryDirectory() as directory:
-            config = Path(directory) / 'conf.yaml'
-            config.write_text(content)
-            code = code.replace('/usr/local/services/cubetoolbox/Cubelet/dynamicconf/conf.yaml', str(config))
-            result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
-            return result, config.read_text()
-
-    def test_updates_only_quota_and_is_idempotent(self):
-        """同名兄弟字段保持原值，重复配置得到相同结果。"""
-        for source in (BASE, EXPECTED):
-            with self.subTest(source=source):
-                result, content = self.run_editor(source)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(content, EXPECTED)
-
-    def test_rejects_unknown_layout_without_writing(self):
-        """缺段、缺字段及重复字段在正确原因上失败且不改文件。"""
-        cases = [
-            (BASE.replace('host:', 'another:'), '缺少 host 段'),
-            (BASE.replace('  quota:', '  wrong:'), '缺少 host.quota 段'),
-            (BASE.replace('    mvm_limit: 0\n', ''), '配额字段数量异常：mvm_limit'),
-            (BASE.replace('    mvm_limit: 0\n', '    mvm_limit: 0\n    mvm_limit: 1\n'), '配额字段数量异常：mvm_limit'),
-        ]
-        for source, error in cases:
-            with self.subTest(error=error):
-                result, content = self.run_editor(source)
+            docker = Path(directory) / "docker"
+            docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            docker.chmod(0o700)
+            env = {"PATH": f"{directory}:{os.environ['PATH']}", "CUBE_API_KEY": "test-key"}
+            script = ROOT / "scripts/ci/run_cube_tests.sh"
+            for overrides in ({}, {"CUBE_TEST_ISOLATED_TOPOLOGY": "1"}, {"CUBE_ENDPOINT": "http://node:3000"}):
+                result = subprocess.run(["bash", script], env={**env, **overrides}, capture_output=True, timeout=5, check=False)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn(error, result.stderr)
-                self.assertEqual(content, source)
+                self.assertFalse(result.stdout)
+            env.update(CUBE_TEST_ISOLATED_TOPOLOGY="1", CUBE_ENDPOINT="http://node:3000")
+            result = subprocess.run(["bash", script, "test.py"], env=env, check=True, capture_output=True, text=True, timeout=5)
+            args = result.stdout.splitlines()
+            self.assertIn("CUBE_API_KEY", args)
+            self.assertNotIn("test-key", result.stdout)
+            self.assertEqual(args[-2:], ["pytest", "test.py"])
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

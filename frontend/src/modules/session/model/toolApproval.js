@@ -64,11 +64,25 @@ export const getToolApprovalSummary = (request) => {
   if (typeof args === 'string') return args
   if (args === null || typeof args !== 'object') return String(args ?? '')
   if (name === 'execute') return String(args.command || args.cmd || formatToolApprovalArgs(args))
+  if (name === 'stop_command' && typeof args.command_id === 'string') return args.command_id
   if (name === 'write_file' || name === 'edit_file') {
     return String(args.file_path || args.path || formatToolApprovalArgs(args))
   }
 
   return formatToolApprovalArgs(args).replace(/\s+/g, ' ').trim()
+}
+
+/** 将持久等待点转换为其 Thread 的审批或问答。 */
+export const pendingInterruptFromWaitpoint = (waitpoint, threadId) => {
+  if (!waitpoint?.id || !waitpoint.run_id) return null
+  const target = { threadId, interruptedRunId: waitpoint.run_id, waitpointId: waitpoint.id }
+  if (waitpoint.kind === 'approval' && waitpoint.calls?.length) {
+    return { ...target, kind: 'tool_approval', actionRequests: waitpoint.calls }
+  }
+  if (waitpoint.kind === 'answer' && waitpoint.questions?.length) {
+    return { ...target, kind: 'question', questions: waitpoint.questions }
+  }
+  return null
 }
 
 export const hasPendingInterruptPayload = (pendingInterrupt) => {

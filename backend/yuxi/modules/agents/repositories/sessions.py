@@ -3,8 +3,9 @@
 """
 
 import uuid as uuid_lib
+from datetime import datetime
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuxi.infrastructure.observability.logging import logger
@@ -108,53 +109,78 @@ class SessionRepository:
 
     async def lock_session_by_thread_id(self, thread_id: str) -> Session | None:
         """锁定线程根记录，串行化同一对话的调度决策。"""
-        # 身份键不变；允许树通知的外键键共享锁，避免 Session → 树锁反向等待。
+        # 身份键不变，允许引用本会话的外键检查并发执行。
         result = await self.db.execute(
             select(Session).where(Session.thread_id == thread_id).with_for_update(key_share=True).execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 
-    async def lock_tree_sessions(self, *, tree_root_thread_id: str, uid: str, app_id: str | None) -> list[Session]:
-        """按固定次序锁定同一授权树，归档不能越过成员正在接收的输入。"""
-        return list(
-            (
-                await self.db.scalars(
-                    select(Session)
-                    .where(Session.tree_root_thread_id == tree_root_thread_id, Session.uid == uid, Session.app_id == app_id)
-                    .order_by(Session.thread_id)
-                    .with_for_update(key_share=True)
-                    .execution_options(populate_existing=True)
-                )
-            ).all()
-        )
+    async def lock_tree_sessions(
+        self, *, tree_root_thread_id: str, uid: str, app_id: str | None, active_only: bool = False
+    ) -> list[Session]:
+        """按固定次序锁定授权树成员，整树控制只操作活跃会话，归档检查覆盖全树。"""
+        query = select(Session).where(Session.tree_root_thread_id == tree_root_thread_id, Session.uid == uid, Session.app_id == app_id)
+        if active_only:
+            query = query.where(Session.status == "active")
+        query = query.order_by(Session.thread_id).with_for_update(key_share=True).execution_options(populate_existing=True)
+        return list((await self.db.scalars(query)).all())
 
     async def has_unfinished_work(self, *, thread_ids: list[str], uid: str, app_id: str | None) -> bool:
-        """统一判断授权会话范围内的输入、轮次、运行与清理责任。"""
+        """判断单个 APP 作用域内指定会话的未结束工作。"""
+        members = select(Session.thread_id).where(Session.thread_id.in_(thread_ids), Session.uid == uid, Session.app_id == app_id)
+        return await self._has_unfinished_work(
+            members=members,
+            uid=uid,
+            run_scope=and_(AgentRun.thread_id.in_(members), AgentRun.app_id == app_id),
+        )
+
+    async def archive_project_threads_if_idle(self, *, project_id: str, uid: str, archived_at: datetime) -> int | None:
+        """持有 Project 锁后检查并归档各 APP 的会话；忙碌时返回 None。"""
+        result = await self.db.scalars(
+            select(Session.thread_id)
+            .where(Session.uid == uid, Session.project_id == project_id)
+            .order_by(Session.thread_id)
+            .with_for_update(key_share=True)
+        )
+        thread_ids = list(result)
+        if not thread_ids:
+            return 0
+        if await self._has_unfinished_work(
+            members=thread_ids,
+            uid=uid,
+            run_scope=or_(AgentRun.thread_id.in_(thread_ids), AgentRun.runtime_scope_id.in_(thread_ids)),
+        ):
+            return None
+
+        result = await self.db.execute(
+            update(Session)
+            .where(Session.uid == uid, Session.project_id == project_id, Session.status == "active")
+            .values(status="archived", updated_at=archived_at)
+        )
+        return int(result.rowcount or 0)
+
+    async def _has_unfinished_work(self, *, members: Select[tuple[str]] | list[str], uid: str, run_scope: ColumnElement[bool]) -> bool:
+        """按调用者的成员范围查输入、轮次、运行和清理责任。"""
         from yuxi.modules.agents.models.inputs import AgentInput
         from yuxi.modules.agents.models.turns import AgentTurn
+        from yuxi.modules.agents.repositories.session_commands import has_session_commands
 
-        member_threads = select(Session.thread_id).where(Session.thread_id.in_(thread_ids), Session.uid == uid, Session.app_id == app_id)
-        pending_input = select(AgentInput.id).where(AgentInput.thread_id.in_(member_threads), AgentInput.status == "pending").exists()
+        pending_input = select(AgentInput.id).where(AgentInput.thread_id.in_(members), AgentInput.status == "pending").exists()
         active_turn = (
             select(AgentTurn.id)
-            .where(AgentTurn.thread_id.in_(member_threads), AgentTurn.status.in_(("running", "waiting", "cancelling")))
+            .where(AgentTurn.thread_id.in_(members), AgentTurn.status.in_(("running", "waiting", "cancelling")))
             .exists()
         )
         active_run = (
             select(AgentRun.id)
             .where(
-                AgentRun.thread_id.in_(member_threads),
+                run_scope,
                 AgentRun.uid == uid,
-                AgentRun.app_id == app_id,
                 or_(AgentRun.status.notin_(AGENT_RUN_TERMINAL_STATUSES), AgentRun.runtime_cleanup_pending.is_(True)),
             )
             .exists()
         )
-        return bool(await self.db.scalar(select(or_(pending_input, active_turn, active_run))))
-
-    async def get_session_by_id(self, session_record_id: int) -> Session | None:
-        result = await self.db.execute(select(Session).where(Session.id == session_record_id))
-        return result.scalar_one_or_none()
+        return bool(await self.db.scalar(select(or_(pending_input, active_turn, active_run, has_session_commands(members, uid)))))
 
     async def mark_thread_viewed(self, thread_id: str, run_id: str) -> bool:
         """更新查看目标并报告是否有持久变化，由用例提交。"""
@@ -164,6 +190,20 @@ class SessionRepository:
         agent_session.last_viewed_run_id = run_id
         await self.db.flush()
         return True
+
+    async def save_agent_state_view(self, *, uid: str, thread_id: str, payload: dict) -> None:
+        """按 checkpoint 版本顺序更新未删除会话的投影，保留会话更新时间。"""
+        stored_checkpoint_id = Session.agent_state_view["checkpoint_id"].as_string()
+        await self.db.execute(
+            update(Session)
+            .where(
+                Session.uid == str(uid),
+                Session.thread_id == thread_id,
+                Session.status != "deleted",
+                or_(stored_checkpoint_id.is_(None), stored_checkpoint_id <= payload["checkpoint_id"]),
+            )
+            .values(agent_state_view=payload, updated_at=Session.updated_at)
+        )
 
     async def list_public_sessions(
         self,

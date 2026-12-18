@@ -29,69 +29,64 @@ test('导航偏好跨刷新保留，按认证账号隔离，临时展示和消�
       user.userId = userId
       return { ui: useChatUIStore(), threads: useChatThreadsStore(), user }
     }
-    let { ui, threads } = reload(1)
-    threads.setCurrentThreadId('thread-a')
-    ui.sidebarCollapsed = true
-    ui.sessionsPinned = true
+    const { ui } = reload(1)
+    assert.equal(ui.sidebarCollapsed, true, '首次打开默认显示主导航图标栏')
+    assert.equal(ui.sessionsAutoPin, true, '未设置偏好时自动固定对话列表')
+    ui.lastThreadId = 'thread-a'
     ui.sessionPeekOpen = true
     ui.expandedProjects.add('project-a')
     await nextTick()
     assert.deepEqual(JSON.parse(saved.get('chat-ui-store')), {
       sidebarCollapsed: true,
-      navigationByUser: { 1: { lastThreadId: 'thread-a', sessionsPinned: true } }
+      navigationByUser: { 1: { lastThreadId: 'thread-a' } }
     })
     let state = reload()
     assert.equal(state.ui.lastThreadId, null)
-    assert.equal(state.ui.sessionsPinned, false)
+    assert.equal(state.ui.sessionsAutoPin, true)
     state.ui.lastThreadId = 'unauthenticated-write'
-    state.ui.sessionsPinned = false
+    state.ui.sessionsAutoPin = false
     state.user.userId = 1
     assert.equal(state.ui.lastThreadId, 'thread-a')
-    assert.equal(state.ui.sessionsPinned, true)
+    assert.equal(state.ui.sessionsAutoPin, true)
     assert.equal(state.ui.sidebarCollapsed, true)
-    assert.equal(state.threads.currentThreadId, null, '持久目标不能冒充已加载的工作区')
+    assert.deepEqual(state.threads.threads, [], '持久目标不能插入列表')
     assert.equal(state.ui.sessionPeekOpen, false)
     assert.equal(state.ui.expandedProjects.size, 0)
-    state.threads.setCurrentThreadId('thread-a')
+    state.ui.lastThreadId = 'thread-a'
     state.ui.sessionPeekOpen = true
     state.ui.projectPendingId = 'old-account-pending'
     state.user.userId = 2
-    assert.equal(state.threads.currentThreadId, null, '账号变更必须清理内存选择且不改写任一账号偏好')
     assert.equal(state.ui.projectPendingId, null, '账号切换不能继承旧项目请求的禁用状态')
     assert.equal(state.ui.sessionPeekOpen, false, '账号切换不能继承临时浮层')
     assert.equal(state.ui.lastThreadId, null, '不能从上一账号残留的当前线程复制目标')
-    assert.equal(state.ui.sessionsPinned, false)
-    state.threads.setCurrentThreadId('thread-b')
-    state.ui.sessionsPinned = true
+    assert.equal(state.ui.sessionsAutoPin, true)
+    state.ui.lastThreadId = 'thread-b'
+    state.ui.sessionsAutoPin = true
     await nextTick()
     state = reload(1)
     assert.equal(state.ui.lastThreadId, 'thread-a')
-    assert.equal(state.ui.sessionsPinned, true)
-    state.threads.setThreadCreationInFlight(true)
-    assert.equal(state.threads.setCurrentThreadId(null), false)
-    assert.equal(state.ui.lastThreadId, 'thread-a', '创建事务拒绝的切换不能覆盖返回目标')
-    state.threads.setThreadCreationInFlight(false)
-    state.threads.setCurrentThreadId(null)
-    state.ui.sessionsPinned = false
+    assert.equal(state.ui.sessionsAutoPin, true)
+    state.ui.lastThreadId = null
+    state.ui.sessionsAutoPin = false
     await nextTick()
     state = reload(1)
     assert.equal(state.ui.lastThreadId, null, '显式新建或失效回退须清除旧目标')
-    assert.equal(state.ui.sessionsPinned, false, '显式收起须跨刷新保持')
+    assert.equal(state.ui.sessionsAutoPin, false, '显式收起须跨刷新保持')
     state = reload(2)
     assert.equal(state.ui.lastThreadId, 'thread-b')
-    assert.equal(state.ui.sessionsPinned, true)
-    state.threads.upsertThread({ id: 'thread-b', yuxi: { project_id: 'removed' } })
+    assert.equal(state.ui.sessionsAutoPin, true)
+    state.threads.threads = [{ id: 'thread-b', yuxi: { project_id: 'removed' } }]
     state.threads.removeThreadsByProject('removed')
     // 刷新后的偏好独立于未选择的工作区，项目移除也须清除它。
     assert.equal(state.ui.lastThreadId, null)
-    state.threads.setCurrentThreadId('shared-thread')
+    state.ui.lastThreadId = 'shared-thread'
     let finishArchive
     const archiveRequest = t.mock.method(threadApi, 'archiveThread', () => new Promise(resolve => { finishArchive = resolve }))
     const archiving = state.threads.archiveThread('shared-thread')
     await Promise.resolve()
     await Promise.resolve()
     state.user.userId = 1
-    state.threads.setCurrentThreadId('shared-thread')
+    state.ui.lastThreadId = 'shared-thread'
     finishArchive()
     await archiving
     assert.equal(state.ui.lastThreadId, 'shared-thread', '旧账号归档响应不能清掉新账号的同名目标')
@@ -101,16 +96,20 @@ test('导航偏好跨刷新保留，按认证账号隔离，临时展示和消�
     await Promise.resolve()
     const queuedArchive = state.threads.archiveThread('shared-thread')
     state.user.userId = 2
-    state.threads.setCurrentThreadId('shared-thread')
+    state.ui.lastThreadId = 'shared-thread'
     finishQueue()
     await blockingOperation
     await queuedArchive
     assert.equal(archiveRequest.mock.callCount(), 1, '排队期间切换账号不能用新身份发起旧请求')
     assert.equal(state.ui.lastThreadId, 'shared-thread')
-    saved.set('chat-ui-store', JSON.stringify({ navigationByUser: { 1: { lastThreadId: 42, sessionsPinned: 'true' } } }))
+    saved.set('chat-ui-store', JSON.stringify({
+      sidebarCollapsed: false,
+      navigationByUser: { 1: { lastThreadId: 42, sessionsPinned: false } }
+    }))
     state = reload(1)
     assert.equal(state.ui.lastThreadId, null)
-    assert.equal(state.ui.sessionsPinned, false)
+    assert.equal(state.ui.sidebarCollapsed, false, '旧版保存的主栏选择继续生效')
+    assert.equal(state.ui.sessionsAutoPin, true, '旧版切换主栏写入的 false 不能关闭新的自动固定')
   } finally {
     if (pinia) disposePinia(pinia)
     await server.close()

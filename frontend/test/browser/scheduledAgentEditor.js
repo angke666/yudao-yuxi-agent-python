@@ -1,102 +1,182 @@
-// 已登录开发环境：playwright-cli -s=<session> run-code --filename=frontend/test/browser/scheduledAgentEditor.js
-// 仅拦截列表读取；不创建、修改或运行真实任务。
-// prettier-ignore
-async (page) => {
+// 在独立浏览器验证显式保存和已持久计划的操作，所有请求使用本地夹具。
+async page => {
+  const origin = page.url().split('/').slice(0, 3).join('/')
   const check = (condition, message) => { if (!condition) throw new Error(message) }
-  const job = {
-    id: 'schedule-layout-fixture', name: '天气预报', enabled: true,
-    prompt: '对比苏州和北京未来七天的天气，整理温度、湿度和天气变化。',
-    project_id: 'layout-project', agent_slug: 'default-chatbot', model_spec: 'deepseek:deepseek-chat',
-    cron_expression: '0 9 * * *', timezone: 'Asia/Shanghai', tool_approval_mode: 'default',
-    runs: [
-      { id: 'run-one', trigger: 'scheduled', status: 'completed', scheduled_for: '2026-09-11T01:00:00Z', session_available: true, thread_id: 'fixture-thread' },
-      { id: 'run-two', trigger: 'manual', status: 'interrupted', scheduled_for: '2026-09-10T03:12:00Z', session_available: true, thread_id: 'fixture-thread', error_message: '需要用户审批工具操作' }
-    ]
+  const agent = { agent_id: 'default-chatbot', name: '对话智能体', can_run: true }
+  const attempts = []
+  const updates = []
+  const runs = []
+  let created
+  await page.addInitScript(() => {
+    if (!['http:', 'https:'].includes(location.protocol)) return
+    localStorage.setItem('user_token', 'schedule-browser-fixture')
+  })
+  await page.route('**/api/**', route => {
+    const request = route.request()
+    const pathname = request.url().slice(origin.length).split('?')[0]
+    if (request.method() === 'POST' && pathname === '/api/scheduled-tasks') {
+      const payload = request.postDataJSON()
+      attempts.push(payload)
+      created ??= { ...payload, id: 'replayed-plan', enabled: true, status: 'active' }
+      if (attempts.length === 1) return route.fulfill({ status: 503, json: {} })
+      return route.fulfill({ json: created })
+    }
+    if (request.method() === 'PATCH' && pathname === '/api/scheduled-tasks/replayed-plan') {
+      const payload = request.postDataJSON()
+      updates.push(payload)
+      created = { ...created, ...payload }
+      if ('enabled' in payload) {
+        created.schedule_enabled = payload.enabled
+        if (created.status === 'ended') {
+          created.enabled = false
+          if (!payload.enabled) created.pending_automatic_check = false
+        } else {
+          created.status = payload.enabled ? 'active' : 'paused'
+        }
+      }
+      if ('check_script_path' in payload) created.check_error = null
+      return route.fulfill({ json: created })
+    }
+    if (request.method() === 'POST' && pathname === '/api/scheduled-tasks/replayed-plan/run-now') {
+      runs.push({ ...request.postDataJSON(), prompt: created.prompt })
+      if (runs.length === 1) {
+        created = { ...created, status: 'ended', stop_reason: 'trigger_limit', trigger_count: created.max_trigger_count }
+        return route.fulfill({ status: 503, json: {} })
+      }
+      return route.fulfill({ json: { id: 'manual-run', status: 'completed' } })
+    }
+    if (request.method() !== 'GET') return route.fulfill({ status: 405, json: {} })
+    if (pathname.endsWith('/runs') && request.url().includes('kind=execution')) {
+      return route.fulfill({ json: {
+        items: [{ id: 'execution', phase: 'execution', trigger: 'scheduled', status: 'completed' }], total: 1, offset: 0
+      } })
+    }
+    const fixtures = {
+      '/api/auth/me': { id: 1, uid: 'schedule-fixture-user', username: '测试用户', role: 'user' },
+      '/api/agent': { agents: [agent] },
+      '/api/agent/default-chatbot': { agent },
+      '/api/projects': [],
+      '/api/scheduled-tasks': { jobs: created ? [created] : [] }
+    }
+    return route.fulfill({ json: fixtures[pathname] ?? { items: [], data: [], capabilities: { features: { knowledge: false } } } })
+  })
+  // 使用请求回执同步操作，列表刷新也要等上一次请求返回。
+  const submit = async (button, method, suffix = '') => {
+    const [response] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === method &&
+        new URL(response.url()).pathname === '/api/scheduled-tasks' + suffix),
+      button.click()
+    ])
+    await response.finished()
   }
-  let projectRequests = 0
-  let releaseRefresh
-  let delayRefresh = false
-  await page.route('**/api/projects', async route => {
-    check(route.request().method() === 'GET', '测试不得写入项目')
-    projectRequests++
-    if (delayRefresh) await new Promise(resolve => { releaseRefresh = resolve })
-    await route.fulfill({ json: [{ id: 'layout-project', name: '天气', selection_status: 'selectable', status: 'active' }] })
-  })
-  await page.route('**/api/scheduled-tasks', route => {
-    check(route.request().method() === 'GET', '测试不得写入任务')
-    return route.fulfill({ json: { jobs: [job] } })
-  })
-  await page.setViewportSize({ width: 1440, height: 1000 })
-  await page.goto('http://localhost:5173/agent-manage?tab=schedules')
-  await page.locator('.task-row').waitFor()
-  const expand = page.getByRole('button', { name: '展开侧边栏', exact: true })
-  if (await expand.isVisible()) await expand.click()
-  await page.locator('.project-row').filter({ hasText: '天气' }).waitFor()
-  const before = projectRequests
-  await page.locator('.task-row').filter({ hasText: '天气预报' }).click()
-  const name = page.getByRole('textbox', { name: '任务名称', exact: true })
-  await name.waitFor()
-  await page.waitForTimeout(300)
-  check(await name.evaluate(el => document.activeElement === el && el.selectionEnd === el.value.length), '打开详情必须聚焦并选中名称')
-  check(projectRequests === before, '打开详情不得重新加载已缓存项目')
-  delayRefresh = true
-  await page.locator('.setting-control').getByRole('button', { name: '天气', exact: true }).click()
-  await page.locator('.project-loading').waitFor()
-  check(await page.locator('.project-row').filter({ hasText: '天气' }).isVisible(), '刷新期间侧边栏项目必须保留')
-  check(await page.getByText('正在加载项目...', { exact: true }).count() === 0, '侧边栏不得闪现刷新提示')
-  releaseRefresh()
-  await page.locator('.project-loading').waitFor({ state: 'hidden' })
-  await page.locator('.action-dropdown-panel:visible').press('Escape')
-  await page.locator('.action-dropdown-panel').waitFor({ state: 'hidden' })
-  const row = page.locator('.run-row').first()
-  const beforeHover = await row.boundingBox()
-  await row.hover()
-  const metrics = await row.evaluate(el => {
-    const r = el.getBoundingClientRect(), text = el.firstElementChild.getBoundingClientRect()
-    return { inset: text.left - r.left, background: getComputedStyle(el).backgroundColor }
-  })
-  check(metrics.inset >= 12, '历史记录悬浮背景必须有水平内边距')
-  check((await row.boundingBox()).width === beforeHover.width, '悬浮不得改变行宽')
-  const alignment = await page.locator('.frequency-content').evaluate(el => {
-    const label = el.firstElementChild.getBoundingClientRect(), options = el.lastElementChild.getBoundingClientRect()
-    return Math.abs(label.top + label.height / 2 - options.top - options.height / 2)
-  })
-  check(alignment < 1, '重复频率标签与选项必须垂直居中')
-  await page.screenshot({ path: '/tmp/yuxi-schedule-light.png' })
-  await page.evaluate(() => document.documentElement.classList.add('dark'))
-  await page.screenshot({ path: '/tmp/yuxi-schedule-dark.png' })
-  await page.evaluate(() => document.documentElement.classList.remove('dark'))
-  await page.getByRole('button', { name: '折叠侧边栏', exact: true }).click()
-  await page.setViewportSize({ width: 480, height: 844 })
-  await page.waitForTimeout(200)
-  check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '窄屏不得横向溢出')
-  await page.screenshot({ path: '/tmp/yuxi-schedule-narrow.png' })
-  await page.getByRole('button', { name: '关闭任务详情' }).click()
-  await page.getByRole('button', { name: '新建任务', exact: true }).click()
-  await name.waitFor()
-  check(await name.inputValue() === '新建定时任务', '新任务名称必须有可编辑默认值')
-  check(await name.evaluate(el => document.activeElement === el && el.selectionStart === 0 && el.selectionEnd === el.value.length), '新建任务必须聚焦并选中默认名称')
-  const agentTrigger = page.locator('.setting-control').first().getByRole('button')
-  check(await page.locator('select[aria-label="执行智能体"]').count() === 0, '智能体选择不得使用原生 select')
-  await agentTrigger.click()
-  const agentSearch = page.getByRole('textbox', { name: '搜索智能体', exact: true })
-  await agentSearch.fill('不存在的智能体-fixture')
-  await page.getByRole('status').filter({ hasText: '没有匹配的智能体' }).waitFor()
-  await agentSearch.fill('')
-  const agentOption = page.getByRole('menu', { name: '执行智能体', exact: true }).getByRole('menuitemradio').last()
-  const agentLabel = (await agentOption.innerText()).trim()
-  await agentSearch.fill(agentLabel)
-  await agentOption.click()
-  await page.locator('.action-dropdown-panel:visible').waitFor({ state: 'hidden' })
-  check((await agentTrigger.innerText()).trim() === agentLabel, '选择智能体后名称必须更新')
-  await agentTrigger.click()
-  check(await page.getByRole('menuitemradio', { name: agentLabel, exact: true }).getAttribute('aria-checked') === 'true', '当前智能体必须显示选中状态')
-  await page.getByRole('textbox', { name: '搜索智能体', exact: true }).press('Escape')
-  await page.locator('.action-dropdown-panel:visible').waitFor({ state: 'hidden' })
-  check(await agentTrigger.evaluate(el => document.activeElement === el), 'Escape 关闭后焦点必须返回智能体按钮')
-  await name.fill('每周摘要')
-  check(await name.inputValue() === '每周摘要', '默认名称必须允许修改')
-  await page.getByRole('button', { name: '关闭任务详情' }).click()
-  await page.unrouteAll({ behavior: 'ignoreErrors' })
-  return { projectRequests, hoverInset: metrics.inset, frequencyCenterDelta: alignment, focus: 'passed', defaultName: 'passed', sidebar: 'passed', agentDropdown: 'passed' }
+  const refresh = () => submit(page.getByRole('button', { name: '刷新计划任务', exact: true }), 'GET')
+  try {
+    await page.setViewportSize({ width: 1600, height: 960 })
+    await page.goto(origin + '/agent-manage?tab=schedules')
+    await page.getByRole('button', { name: '新建任务', exact: true }).click()
+    const name = page.getByRole('textbox', { name: '任务名称', exact: true })
+    await name.waitFor()
+    check(await name.evaluate(input => input === document.activeElement &&
+      input.selectionStart === 0 && input.selectionEnd === input.value.length), '新建时应选中任务名称')
+    await name.fill('重试计划')
+    await page.locator('#plan-check-script').fill('agents/tasks/check.sh')
+    await page.getByRole('radio', { name: '单次', exact: true }).check()
+    await page.getByLabel('执行日期和时间', { exact: true }).fill('2070-10-10T13:20')
+    const deadline = page.getByLabel('结束时间', { exact: true })
+    await deadline.fill('2070-10-09T13:20')
+    check(await deadline.getAttribute('aria-invalid') === 'true', '结束时间早于执行时间时应标记无效')
+    await deadline.fill('2070-10-11T13:20')
+    const prompt = page.getByRole('textbox', { name: '任务描述', exact: true })
+    await prompt.fill('生成摘要')
+
+    const save = page.getByRole('button', { name: '保存', exact: true })
+    await submit(save, 'POST')
+    check(attempts[0]?.max_trigger_count === null, '保存时应提交空的执行次数上限')
+    check(attempts[0]?.ends_at?.startsWith('2070-10-11T13:20'), '单次计划应保留结束时间')
+    await name.focus()
+    check(!await name.evaluate(el => el === document.activeElement), '结果待确认时不能编辑原请求')
+    await refresh()
+    const list = page.getByRole('complementary', { name: '计划任务列表' })
+    await list.getByText('重试计划', { exact: true }).waitFor()
+
+    await submit(save, 'POST')
+    check(attempts.length === 2 && attempts[0].request_id && JSON.stringify(attempts[1]) === JSON.stringify(attempts[0]),
+      '重试未发送原创建请求')
+    check(await list.getByText('重试计划', { exact: true }).count() === 1, '重放回执造成重复计划')
+
+    created = { ...created, max_trigger_count: 3, check_error: null }
+    await refresh()
+    await page.waitForFunction(() => document.getElementById('plan-max-trigger-count')?.value === '3')
+    const resave = page.getByRole('button', { name: '重新保存脚本', exact: true })
+    await resave.waitFor()
+    const checkScript = page.locator('#plan-check-script')
+    await checkScript.fill('agents/tasks/replacement.sh')
+    await resave.waitFor({ state: 'hidden' })
+    await checkScript.fill('agents/tasks/check.sh')
+    await resave.waitFor()
+
+    await prompt.fill('')
+    await submit(page.getByRole('button', { name: '暂停', exact: true }), 'PATCH', '/replayed-plan')
+    check(updates.length === 1 && JSON.stringify(updates[0]) === '{"enabled":false}',
+      '暂停应只修改已保存计划的开启状态')
+    check((await prompt.inputValue()) === '', '暂停不应覆盖非法草稿')
+
+    const runNow = page.getByRole('button', { name: '立即运行', exact: true })
+    await submit(runNow, 'POST', '/replayed-plan/run-now')
+    await refresh()
+    await submit(runNow, 'POST', '/replayed-plan/run-now')
+    await page.getByRole('button', { name: '删除任务', exact: true, disabled: false }).waitFor()
+    check(await runNow.isDisabled(), '确认最后一次运行后应禁止发起新的立即运行')
+    check(runs.length === 2 && runs[0].request_id && runs[0].request_id === runs[1].request_id &&
+      runs.every(run => run.prompt === '生成摘要'), '立即运行应使用已保存的配置和原请求编号重试')
+
+    await prompt.fill('已更新的描述')
+    await submit(resave, 'PATCH', '/replayed-plan')
+    check(updates.length === 2 && JSON.stringify(updates[1]) === '{"check_script_path":"agents/tasks/check.sh"}',
+      '重登记检查脚本应只提交已保存路径')
+    check((await prompt.inputValue()) === '已更新的描述', '重登记脚本不应覆盖草稿')
+
+    const close = page.getByRole('button', { name: '关闭任务详情', exact: true })
+    await close.click()
+    await page.getByRole('button', { name: '继续编辑', exact: true }).click()
+    check(updates.length === 2 && (await prompt.inputValue()) === '已更新的描述',
+      '取消离开应保留草稿且不发送保存请求')
+    await submit(save, 'PATCH', '/replayed-plan')
+    check(updates.length === 3 && JSON.stringify(updates[2]) === '{"prompt":"已更新的描述"}',
+      '保存应只提交本次草稿更改的字段')
+
+    await prompt.fill('将丢弃的描述')
+    await close.click()
+    await page.getByRole('button', { name: '放弃并离开', exact: true }).click()
+    await prompt.waitFor({ state: 'hidden' })
+    await list.getByText('重试计划', { exact: true }).click()
+    check(updates.length === 3 && (await prompt.inputValue()) === '已更新的描述', '放弃后应打开已保存的配置')
+
+    created = {
+      ...created, max_trigger_count: null, status: 'ended', stop_reason: 'deadline', enabled: false,
+      schedule_enabled: true, pending_automatic_check: true
+    }
+    await refresh()
+    await page.waitForFunction(() => document.getElementById('plan-max-trigger-count')?.value === '')
+    const pause = page.getByRole('button', { name: '暂停', exact: true })
+    await submit(pause, 'PATCH', '/replayed-plan')
+    await pause.waitFor({ state: 'hidden' })
+    check(JSON.stringify(updates.at(-1)) === '{"enabled":false}', '已经结束且有自动检查的计划仍可暂停')
+
+    await prompt.fill('另一入口删除计划时的草稿')
+    created = null
+    await refresh()
+    await list.getByText('重试计划', { exact: true }).waitFor({ state: 'hidden' })
+    check(await save.isDisabled(), '已删除的计划不能保存')
+    check((await prompt.inputValue()) === '另一入口删除计划时的草稿', '刷新不能丢弃已删除计划的草稿')
+    await close.click()
+    await page.getByRole('button', { name: '继续编辑', exact: true }).click()
+    check((await prompt.inputValue()) === '另一入口删除计划时的草稿', '取消离开应保留已删除计划的草稿')
+    await close.click()
+    await page.getByRole('button', { name: '放弃并离开', exact: true }).click()
+    await prompt.waitFor({ state: 'hidden' })
+  } finally {
+    await page.goto('about:blank')
+    await page.unrouteAll({ behavior: 'wait' })
+  }
 }

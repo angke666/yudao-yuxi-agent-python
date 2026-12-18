@@ -81,6 +81,8 @@ export function createApi(
         payload.detail || payload.message || `请求失败（${response.status}）`;
       if (Array.isArray(detail))
         detail = detail.map((item) => item.msg).join("；");
+      else if (typeof detail?.message === "string")
+        detail = detail.message;
       throw new ApiError(
         typeof detail === "string" ? detail : JSON.stringify(detail),
         response.status,
